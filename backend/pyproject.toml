@@ -1,0 +1,26 @@
+[project]
+name = "not-slop"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "psycopg[binary,pool]>=3.2",
+    "pgvector>=0.3",
+    "fastembed>=0.7,<1",
+    "trafilatura>=2",
+    "httpx>=0.28",
+    "lxml>=5",
+    "nh3>=0.2",
+    "mcp>=1.12,<2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+markers = ["real: run the actual local ONNX model"]
+
+[tool.ruff]
+line-length = 100
