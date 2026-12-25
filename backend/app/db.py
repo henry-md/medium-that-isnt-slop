@@ -1,9 +1,11 @@
 from contextlib import contextmanager
+
+from pgvector.psycopg import register_vector
 from psycopg import connect
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
-from pgvector.psycopg import register_vector
-from .config import ROOT, DATABASE
+
+from .config import DATABASE, ROOT
 from .embeddings import embed
 
 TAGS = {
