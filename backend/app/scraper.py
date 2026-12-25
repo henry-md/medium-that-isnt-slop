@@ -89,3 +89,137 @@ def download(url):
     raise ValueError("Too many redirects")
 
 
+def absolute(base, value):
+    if not value:
+        return None
+    try:
+        dest = urljoin(base, value.strip())
+        canonical(dest)
+        return dest
+    except ValueError:
+        return None
+
+
+def clean(markup, base, metadata=None):
+    doc = html.fragment_fromstring(
+        nh3.clean(
+            markup,
+            tags=ALLOWED,
+            attributes={"a": {"href"}, "img": {"src", "alt"}},
+            url_schemes={"http", "https"},
+        ),
+        create_parent="div",
+    )
+    for el in doc.xpath(".//img|.//a"):
+        attr = "src" if el.tag == "img" else "href"
+        value = absolute(base, el.get(attr))
+        if value and not (el.tag == "img" and "turbifycdn.com" in value):
+            el.set(attr, value)
+        elif el.tag == "img":
+            el.drop_tree()
+        else:
+            el.drop_tag()
+    if metadata:
+        for i, node in enumerate(list(doc)):
+            label = " ".join(node.text_content().split())
+            if i < 6 and (
+                label == metadata["title"]
+                or label == "Listen to this essay"
+                or re.match(r"^\d+ minute listen$|^This post is also available", label)
+                or (node.tag == "img" and i < 3 and metadata.get("image_url"))
+            ):
+                node.drop_tree()
+            elif i > 5 and re.fullmatch(
+                r"Also in (Biology|Physics|Mathematics|Computer Science)|More recent articles",
+                label,
+            ):
+                for rest in list(node.itersiblings()):
+                    rest.drop_tree()
+                node.drop_tree()
+                break
+    # Encode block breaks as text nodes so WebKit textContent has identical offsets.
+    for el in doc.iterdescendants():
+        if el.tag not in ("a", "em", "strong", "code", "img"):
+            el.tail = "\n" + (el.tail or "").lstrip()
+    markup = html.tostring(doc, encoding="unicode", method="html")[5:-6].strip()
+    plain = html.fragment_fromstring(markup, create_parent="div").text_content()
+    return markup, plain
+
+
+def scrape(url):
+    raw, base = download(url)
+    tree = html.fromstring(raw)
+    meta = trafilatura.extract_metadata(raw, default_url=base)
+    markup = trafilatura.extract(
+        raw,
+        url=base,
+        output_format="html",
+        include_comments=False,
+        include_links=True,
+        include_formatting=True,
+        include_images=True,
+    )
+    if not meta or not meta.title or not markup:
+        raise ValueError("Could not extract article and title")
+    images = tree.xpath(
+        '//meta[@property="og:image" or @name="twitter:image" or @property="twitter:image"]/@content'
+    )
+    if meta.author and "quantamagazine.org" in base:
+        meta.author = re.sub(
+            r" (January|February|March|April|May|June|July|August|September|October|November|December)$",
+            "",
+            meta.author,
+        )
+    return dict(
+        title=meta.title,
+        author=meta.author
+        or (
+            {
+                "paulgraham.com": "Paul Graham",
+                "danluu.com": "Dan Luu",
+                "jvns.ca": "Julia Evans",
+                "simonwillison.net": "Simon Willison",
+                "lilianweng.github.io": "Lilian Weng",
+            }.get(urlsplit(base).hostname.removeprefix("www."))
+        ),
+        published_at=meta.date,
+        image_url=absolute(base, meta.image or next(iter(images), None)),
+        content_html=markup,
+        site_name=meta.sitename,
+        base=base,
+    )
+
+
+def prepare(url, **provided):
+    data = {} if provided.get("content_text") or provided.get("content_html") else scrape(url)
+    data.update({k: v for k, v in provided.items() if v})
+    title = (data.get("title") or "").strip()
+    if not title:
+        raise ValueError("A title is required with supplied content")
+    markup = data.get("content_html") or "".join(
+        f"<p>{escape(p)}</p>" for p in data["content_text"].splitlines() if p.strip()
+    )
+    if len(markup.encode()) > LIMIT:
+        raise ValueError("Article exceeds 5 MB")
+    body, plain = clean(markup, data.get("base", url), data if "base" in data else None)
+    count = len(plain.split())
+    if count < 150:
+        raise ValueError("Article must contain at least 150 words")
+    date = data.get("published_at")
+    if date:
+        date = datetime.fromisoformat(date)
+        if not date.tzinfo:
+            date = date.replace(tzinfo=timezone.utc)
+    return dict(
+        url=canonical(url),
+        source_domain=urlsplit(url).hostname.removeprefix("www."),
+        title=title,
+        author=data.get("author"),
+        published_at=date,
+        image_url=absolute(url, data.get("image_url")),
+        excerpt=data.get("excerpt") or " ".join(plain.split())[:300].rsplit(" ", 1)[0] + "…",
+        content_html=body,
+        content_text=plain,
+        word_count=count,
+        reading_minutes=math.ceil(count / 230),
+    )
