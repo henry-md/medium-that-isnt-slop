@@ -100,3 +100,165 @@ def add_article(url, *, tags=None, added_by="agent", **content):
         return summary(c, key, bool(row))
 
 
+def create_tag(slug, name, description):
+    name, description = name.strip(), description.strip()
+    if (
+        not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", slug)
+        or len(slug) > 100
+        or not name
+        or not description
+    ):
+        raise ValueError("Use a lowercase slug, name and description")
+    vec = embed(f"{name}: {description}")
+    with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock(578788)")
+        tag = one(
+            c,
+            """INSERT INTO tags(slug,name,description,embedding) VALUES (%s,%s,%s,%s)
+                ON CONFLICT DO NOTHING RETURNING id,slug,name,description""",
+            (slug, name, description, vec),
+        )
+        if not tag:
+            raise ValueError("That tag already exists")
+        counts = one(
+            c,
+            """WITH candidates AS MATERIALIZED (
+            SELECT a.id, 1-(a.embedding <=> %(vec)s) sim FROM articles a
+            WHERE 1-(a.embedding <=> %(vec)s)>=0.55 ORDER BY a.id FOR UPDATE),
+            added AS (INSERT INTO article_tags
+                SELECT id,%(tid)s,sim,'embedding' FROM candidates c WHERE sim>=0.70
+                AND (SELECT count(*) FROM article_tags WHERE article_id=c.id)<3 RETURNING article_id),
+            marked AS (UPDATE articles SET tag_status='needs_review' WHERE id IN (SELECT article_id FROM added)),
+            queued AS (INSERT INTO tag_backfill_queue(tag_id,article_id,similarity)
+                SELECT %(tid)s,id,sim FROM candidates RETURNING id)
+            SELECT (SELECT count(*) FROM added) auto_attached,(SELECT count(*) FROM queued) queued""",
+            {"vec": vec, "tid": tag["id"]},
+        )
+        return {"tag": tag, "backfill": counts}
+
+
+def resolve(queue_id, accept):
+    with db() as c:
+        row = require(one(c, "SELECT * FROM tag_backfill_queue WHERE id=%s", (queue_id,)))
+        aid, tid = row["article_id"], row["tag_id"]
+        c.execute("SELECT id FROM articles WHERE id=%s FOR UPDATE", (aid,))
+        require(
+            one(
+                c,
+                """UPDATE tag_backfill_queue SET status=%s,resolved_at=now()
+                         WHERE id=%s AND status='pending' RETURNING id""",
+                ("done" if accept else "skipped", queue_id),
+            )
+        )
+        ids = [
+            r["tag_id"]
+            for r in all_rows(c, "SELECT tag_id FROM article_tags WHERE article_id=%s", (aid,))
+        ]
+        if accept:
+            if tid not in ids and len(ids) >= 3:
+                raise ValueError("Three tags already set. Use set_article_tags to replace them.")
+            c.execute(
+                """INSERT INTO article_tags VALUES (%s,%s,%s,'agent') ON CONFLICT(article_id,tag_id)
+                         DO UPDATE SET source='agent'""",
+                (aid, tid, row["similarity"]),
+            )
+        else:
+            c.execute(
+                "DELETE FROM article_tags WHERE article_id=%s AND tag_id=%s AND source='embedding'",
+                (aid, tid),
+            )
+        c.execute(
+            """UPDATE articles SET tag_status=CASE
+                   WHEN NOT EXISTS (SELECT 1 FROM article_tags WHERE article_id=%s) THEN 'untagged'
+                   WHEN EXISTS (SELECT 1 FROM article_tags WHERE article_id=%s AND source='embedding') THEN 'needs_review'
+                   ELSE 'tagged' END WHERE id=%s""",
+            (aid, aid, aid),
+        )
+        return {"queue_id": queue_id, "accepted": accept}
+
+
+def reviews(limit):
+    with db() as c:
+        results = {
+            key: all_rows(
+                c,
+                f"""SELECT a.id article_id,title,excerpt,{TAGS.replace("AS tags", "AS current_tags")}
+                FROM articles a WHERE tag_status=%s ORDER BY a.id LIMIT %s""",
+                (key, check_limit(limit)),
+            )
+            for key in ("untagged", "needs_review")
+        }
+        results["backfill"] = all_rows(
+            c,
+            """SELECT q.id queue_id,t.slug tag,q.article_id,a.title,q.similarity
+            FROM tag_backfill_queue q JOIN articles a ON q.article_id=a.id JOIN tags t ON t.id=q.tag_id
+            WHERE q.status='pending' ORDER BY similarity DESC,q.id LIMIT %s""",
+            (limit,),
+        )
+        return results
+
+
+def list_tags():
+    with db() as c:
+        return all_rows(
+            c,
+            """SELECT slug,name,description,count(article_id) article_count FROM tags
+            LEFT JOIN article_tags ON tag_id=id GROUP BY id ORDER BY name""",
+        )
+
+
+def list_articles(cursor=None, limit=50):
+    with db() as c:
+        rows = all_rows(
+            c,
+            f"""SELECT {CARD} FROM articles a WHERE a.id<%s ORDER BY a.id DESC LIMIT %s""",
+            (cursor if cursor is not None else 2**63 - 1, check_limit(limit) + 1),
+        )
+        return {
+            "items": rows[:limit],
+            "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+
+def search(query, limit=10, exclude=None):
+    if not query.strip():
+        raise ValueError("Enter a search term")
+    vec = embed(query, query=True)
+    with db() as c:
+        return all_rows(
+            c,
+            f"""SELECT {CARD},a.excerpt,1-(a.embedding <=> %s) similarity FROM articles a
+            WHERE NOT EXISTS (SELECT FROM views WHERE article_id=a.id AND user_id=%s)
+            ORDER BY a.embedding <=> %s LIMIT %s""",
+            (vec, exclude, vec, check_limit(limit)),
+        )
+
+
+def highlights(c, uid, aid):
+    return all_rows(
+        c,
+        "SELECT * FROM highlights WHERE user_id=%s AND article_id=%s ORDER BY start_offset",
+        (uid, aid),
+    )
+
+
+def detail(article_id, include_content=False, uid=None):
+    with db() as c:
+        extra = ",content_html,content_text" if include_content else ""
+        a = require(
+            one(
+                c,
+                f"SELECT {CARD},a.excerpt,{TAGS}{extra} FROM articles a WHERE a.id=%s",
+                (article_id,),
+            )
+        )
+        if uid:
+            reaction = one(
+                c,
+                "SELECT value FROM reactions WHERE user_id=%s AND article_id=%s",
+                (uid, article_id),
+            )
+            a.update(
+                reaction=reaction and reaction["value"], highlights=highlights(c, uid, article_id)
+            )
+        return a
