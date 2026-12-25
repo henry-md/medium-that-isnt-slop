@@ -107,3 +107,118 @@ def article(article_id: int, u: User):
     return library.detail(article_id, True, u["id"])
 
 
+@router.put("/articles/{article_id}/reaction")
+def react(article_id: int, body: Reaction, u: User):
+    with db() as c:
+        return one(
+            c,
+            """INSERT INTO reactions(user_id,article_id,value) VALUES (%s,%s,%s)
+        ON CONFLICT(user_id,article_id) DO UPDATE SET value=excluded.value,updated_at=now() RETURNING value""",
+            (u["id"], article_id, body.value),
+        )
+
+
+@router.delete("/articles/{article_id}/reaction")
+def unreact(article_id: int, u: User):
+    with db() as c:
+        c.execute("DELETE FROM reactions WHERE article_id=%s AND user_id=%s", (article_id, u["id"]))
+        return {"value": None}
+
+
+@router.get("/articles/{article_id}/highlights")
+def marks(article_id: int, u: User):
+    with db() as c:
+        return library.highlights(c, u["id"], article_id)
+
+
+@router.post("/articles/{article_id}/highlights")
+def highlight(article_id: int, body: Highlight, u: User):
+    with db() as c:
+        text = require(one(c, "SELECT content_text FROM articles WHERE id=%s", (article_id,)))[
+            "content_text"
+        ]
+        start, end = body.start_offset, body.end_offset
+        if end > len(text) or text[start:end] != body.quote or not body.quote.strip():
+            raise ValueError("Selection does not match the article")
+        return one(
+            c,
+            """INSERT INTO highlights(user_id,article_id,quote,prefix,suffix,start_offset,end_offset,note)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(user_id,article_id,start_offset,end_offset)
+            DO UPDATE SET note=excluded.note RETURNING *""",
+            (
+                u["id"],
+                article_id,
+                body.quote,
+                text[max(0, start - 48) : start],
+                text[end : end + 48],
+                start,
+                end,
+                body.note,
+            ),
+        )
+
+
+@router.delete("/highlights/{mark_id}")
+def erase(mark_id: int, u: User):
+    with db() as c:
+        return require(
+            one(
+                c,
+                "DELETE FROM highlights WHERE id=%s AND user_id=%s RETURNING id",
+                (mark_id, u["id"]),
+            )
+        )
+
+
+@router.post("/articles/{article_id}/view")
+def view(article_id: int, body: View, u: User):
+    with db() as c:
+        return one(
+            c,
+            """INSERT INTO views(user_id,article_id,max_scroll_pct) VALUES (%s,%s,%s)
+          ON CONFLICT(user_id,article_id) DO UPDATE SET view_count=views.view_count+%s,
+          last_viewed_at=now(),max_scroll_pct=greatest(views.max_scroll_pct,excluded.max_scroll_pct)
+          RETURNING view_count,max_scroll_pct""",
+            (u["id"], article_id, body.scroll_pct, int(body.opened)),
+        )
+
+
+@router.get("/recently-viewed")
+def recent(u: User, limit: int = 10, offset: int = Query(0, ge=0)):
+    with db() as c:
+        return discovery.recent(c, u["id"], limit, offset)
+
+
+@router.get("/tags")
+def tags(u: User):
+    return library.list_tags()
+
+
+@router.get("/search")
+def find(q: str, u: User, limit: int = 10):
+    return library.search(q, limit)
+
+
+@router.get("/admin/stats")
+def stats(u: Admin):
+    return discovery.status(True)
+
+
+@router.put("/admin/target")
+def target(body: Target, u: Admin, background: BackgroundTasks):
+    return webhooks.set_target(body.target_count, background)
+
+
+@router.get("/admin/articles")
+def browse(u: Admin, cursor: int | None = None, limit: int = 50):
+    return library.list_articles(cursor, limit)
+
+
+@router.post("/admin/articles")
+def add(body: NewArticle, u: Admin):
+    return library.add_article(body.url, added_by="admin")
+
+
+@router.post("/admin/tags")
+def create(body: NewTag, u: Admin):
+    return library.create_tag(**body.model_dump())
