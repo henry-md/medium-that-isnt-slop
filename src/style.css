@@ -520,3 +520,174 @@ output {
   color: var(--accent);
   margin-right: 22px;
 }
+#all,
+#code {
+  color: var(--accent);
+  margin: 10px auto;
+  display: flex;
+}
+#all:disabled {
+  font-weight: 400;
+  color: var(--sub);
+}
+.summary {
+  padding: 18px 16px;
+  background: var(--soft);
+  border-radius: 18px;
+  margin-bottom: 20px;
+}
+.summary h2 {
+  margin: 0 0 5px;
+}
+.summary strong {
+  color: var(--accent);
+  font-size: 16px;
+}
+#goal,
+.page .lookup,
+.step,
+#stats div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#goal {
+  gap: 8px;
+  margin-bottom: 17px;
+}
+.step {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  flex: 1;
+  min-width: 0;
+}
+.step button {
+  font-size: 21px;
+  color: var(--accent);
+}
+#amount {
+  padding: 7px 0;
+  text-align: center;
+  border: 0;
+  font-variant-numeric: tabular-nums;
+}
+#raise {
+  flex: none;
+  padding: 0 14px;
+  font-size: 14px;
+}
+#stats div {
+  font-size: 14px;
+  color: var(--sub);
+  padding: 5px 0;
+}
+#stats b {
+  color: var(--ink);
+  font-weight: 600;
+}
+#library {
+  height: 53dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  contain: strict;
+}
+#library > div {
+  position: relative;
+}
+#library button {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-content: stretch;
+  text-align: left;
+  width: 100%;
+  padding: 4px 0;
+  gap: 4px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  contain: strict;
+}
+#library b,
+#library small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#error {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 17px;
+  background: #ffe9d8;
+  color: #753008;
+  font-size: 14px;
+}
+dialog {
+  width: min(90%, 350px);
+  border: none;
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 22px;
+  text-align: center;
+}
+dialog::backdrop {
+  background: #0006;
+}
+dialog button {
+  width: 100%;
+  margin-top: 10px;
+}
+dialog h2 {
+  margin-top: 6px;
+}
+dialog p {
+  margin: 16px 0;
+  line-height: 1.45;
+}
+.empty {
+  padding: 44px 22px;
+  color: var(--sub);
+}
+.skeleton {
+  margin: 22px;
+  height: 400px;
+  background: linear-gradient(
+    var(--soft) 45%,
+    transparent 45% 52%,
+    var(--soft) 52% 60%,
+    transparent 60% 63%,
+    var(--soft) 63% 71%,
+    transparent 71% 80%,
+    var(--soft) 80% 84%,
+    transparent 84% 88%,
+    var(--soft) 88% 92%,
+    transparent 92% 96%,
+    var(--soft) 96%
+  );
+  animation: pulse 1.4s ease-in-out infinite alternate;
+}
+@keyframes pulse {
+  to {
+    opacity: 0.4;
+  }
+}
+@media (max-width: 360px) {
+  #tools {
+    gap: 4px;
+    padding-inline: 9px;
+  }
+  .page {
+    padding-inline: 14px;
+  }
+  .summary {
+    padding-inline: 10px;
+  }
+  .step button {
+    min-width: 35px;
+  }
+}
