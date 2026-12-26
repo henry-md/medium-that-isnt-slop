@@ -4,7 +4,7 @@ import re
 import socket
 from datetime import datetime, timezone
 from html import escape
-from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 import nh3
