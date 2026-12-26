@@ -126,3 +126,65 @@ def test_ranking_and_review(client):
     assert discovery.status()["backfill_pending"] == 1
 
 
+def test_clean():
+    assert (
+        scraper.canonical("HTTPS://Example.Org:443/a/?utm_source=x&k=2#part")
+        == "https://example.org/a?k=2"
+    )
+    with pytest.raises(ValueError):
+        scraper.download("http://127.0.0.1/")
+    with pytest.raises(ValueError):
+        scraper.prepare("https://example.org/", title="Test", content_text="Too short")
+    clean, _ = scraper.clean(
+        '<script>alert(1)</script><img src="/a" onerror="bad"><a href="javascript:bad">go</a>',
+        "https://example.org",
+    )
+    assert "bad" not in clean and "alert" not in clean and 'src="https://example.org/a"' in clean
+
+
+def test_webhook(client, monkeypatch):
+    path = "/api/admin/target"
+    assert client.put(path, json={"target_count": 5}).json()["webhook"] == "skipped"
+    assert client.get("/api/admin/stats").json()["last_webhook_delivery"]["error"] == "skipped"
+    assert client.put(path, json={"target_count": 4}).json()["webhook"] == "unchanged"
+    monkeypatch.setenv("GROKBOT_WEBHOOK_URL", "http://localhost:8790")
+    attempts = []
+
+    def fake(url, content, headers, timeout, **kwargs):
+        import httpx
+
+        assert timeout == 10
+        assert verified(headers, content, secret())
+        ts = headers["X-MTIS-Timestamp"]
+        expected = hmac.new(
+            secret().encode(), ts.encode() + b"." + content, hashlib.sha256
+        ).hexdigest()
+        assert hmac.compare_digest(headers["X-MTIS-Signature"], "sha256=" + expected)
+        assert not verified(headers, content + b" ", secret())
+        assert not verified({**headers, "Authorization": ""}, content, secret())
+        expired = str(int(time.time()) - 310)
+        assert not verified(
+            {
+                **headers,
+                "X-MTIS-Timestamp": expired,
+                "X-MTIS-Signature": webhooks.signature(expired, content, secret()),
+            },
+            content,
+            secret(),
+        )
+        attempts.append(json.loads(content))
+        return httpx.Response(204 if len(attempts) == 4 else 500)
+
+    monkeypatch.setattr(webhooks.httpx, "post", fake)
+    pause = time.sleep
+    monkeypatch.setattr(webhooks.time, "sleep", lambda n: None)
+    assert client.put(path, json={"target_count": 7}).json()["webhook"] == "queued"
+    for _ in range(100):
+        if client.get("/api/admin/stats").json()["last_webhook_delivery"]["ok"]:
+            break
+        pause(0.02)
+    assert (
+        len(attempts) == 4 and attempts[0] == attempts[-1] and attempts[0]["previous_target"] == 4
+    )
+    with db() as c:
+        assert one(c, "SELECT count(*) n FROM webhook_deliveries")["n"] == 5
