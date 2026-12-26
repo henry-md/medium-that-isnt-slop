@@ -156,3 +156,128 @@ async function show(item, scroll = 0) {
   await saveView(item, true)
   prime()
 }
+export async function startReader() {
+  if (current) return
+  article.innerHTML = loading
+  const saved = localStorage.getItem(key)
+  if (!saved) return show(await requestNext())
+  try {
+    const item = await api(path(saved))
+    item.reason = localStorage.getItem(key + '-reason')
+    const queued = JSON.parse(localStorage.getItem(key + '-next') || 'null')
+    if (queued && queued.id !== item.id)
+      prefetch = api(path(queued.id))
+        .then((a) => ({ ...a, reason: queued.reason }))
+        .catch(() => null)
+    await show(item, Number(localStorage.getItem(key + '-scroll')))
+  } catch (e) {
+    if (e.status !== 404) throw e
+    await show(await requestNext())
+  }
+}
+
+export function syncReader() {
+  actions()
+  progress()
+  if (panel.hidden) floating.hidden = true
+}
+export async function openStory(id) {
+  const item = await api(path(id))
+  if (current && current.id !== id) stack.push({ item: current, scroll: panel.scrollTop })
+  const next = JSON.parse(localStorage.getItem(key + '-next') || 'null')
+  if (next?.id === id) {
+    prefetch = null
+    localStorage.removeItem(key + '-next')
+  }
+  await show(item)
+}
+async function advance(back = false) {
+  if (changing || !current) return
+  if (back && !stack.length) {
+    toast('This is your first article.')
+    return
+  }
+  changing = true
+  try {
+    const next = back
+      ? stack.pop()
+      : { item: (await prefetch) || (await requestNext(current.id)), scroll: 0 }
+    if (!next.item) {
+      prefetch = null
+      toast('You’re all caught up.')
+      return
+    }
+    if (!back) {
+      stack.push({ item: current, scroll: panel.scrollTop })
+      prefetch = null
+      localStorage.removeItem(key + '-next')
+    }
+    const direction = back ? -1 : 1
+    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 170
+    await article.animate(
+      [
+        { transform: article.style.transform || 'none' },
+        { transform: `translateX(${direction * 100}%)` },
+      ],
+      { duration, easing: 'ease-in' },
+    ).finished
+    article.style.transform = ''
+    const shown = show(next.item, next.scroll)
+    article.animate([{ transform: `translateX(${-direction * 100}%)` }, { transform: 'none' }], {
+      duration,
+      easing: 'ease-out',
+    })
+    await shown
+  } finally {
+    changing = false
+    article.style.transform = ''
+  }
+}
+
+let gesture
+panel.addEventListener(
+  'touchstart',
+  (e) => {
+    if (changing || e.touches.length !== 1 || !getSelection().isCollapsed) return
+    const { clientX: x, clientY: y } = e.touches[0]
+    gesture = { x, y, t: performance.now(), dx: 0 }
+  },
+  { passive: true },
+)
+panel.addEventListener(
+  'touchmove',
+  (e) => {
+    if (!gesture) return
+    const dx = e.touches[0].clientX - gesture.x,
+      dy = e.touches[0].clientY - gesture.y
+    if (!gesture.dx && Math.abs(dy) > 9 && Math.abs(dy) >= Math.abs(dx) * 0.75) {
+      gesture = null
+      return
+    }
+    if (gesture.dx || (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4)) {
+      if (e.cancelable) e.preventDefault()
+      gesture.dx = dx
+      article.style.transform = `translate3d(${dx}px,0,0)`
+    }
+  },
+  { passive: false },
+)
+function endGesture(e) {
+  if (!gesture) return
+  const { dx, t } = gesture
+  gesture = null
+  if (!dx) return
+  if (
+    e.type === 'touchend' &&
+    (Math.abs(dx) > 80 || (Math.abs(dx) > 35 && Math.abs(dx) / (performance.now() - t) > 0.5)) &&
+    (dx > 0 || stack.length)
+  ) {
+    run(() => advance(dx < 0))
+  } else {
+    article.animate([{ transform: article.style.transform }, { transform: 'none' }], { duration: 170 })
+    article.style.transform = ''
+  }
+}
+panel.addEventListener('touchend', endGesture)
+panel.addEventListener('touchcancel', endGesture)
+
