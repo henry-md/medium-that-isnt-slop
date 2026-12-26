@@ -1,0 +1,128 @@
+import hashlib
+import hmac
+import json
+import time
+
+import numpy as np
+import pytest
+
+from app import discovery, library, scraper, webhooks
+from app.config import secret
+from app.db import db, one
+from app.embeddings import embed
+from app.tools import Pick
+from scripts.webhook_listener import verified
+
+
+@pytest.mark.real
+def test_real_bge(monkeypatch):
+    monkeypatch.delenv("EMBED_FAKE", raising=False)
+    q = embed("How do computers communicate?", query=True)
+    assert q.shape == (384,) and np.isclose(np.linalg.norm(q), 1)
+    assert q @ embed("Internet networking and TCP protocols") > q @ embed("Baking bread in an oven")
+
+
+def test_auth(client):
+    assert client.get("/healthz", headers={"Authorization": ""}).is_success
+    assert client.get("/api/me", headers={"Authorization": ""}).status_code == 401
+    assert client.get(
+        "/api/me", headers={"Authorization": "Bearer " + secret(), "X-User-Id": "1"}
+    ).json()["is_admin"]
+    assert client.post("/api/auth/register", json={}).status_code == 409
+    code = client.post("/api/auth/pairing-code").json()
+    paired = client.post("/api/auth/register", json={"pairing_code": code["pairing_code"]}).json()
+    assert paired["user_id"] == 1
+    assert client.get(
+        "/api/me", headers={"Authorization": "Bearer " + paired["device_token"]}
+    ).is_success
+    assert (
+        client.post("/api/auth/register", json={"pairing_code": code["pairing_code"]}).status_code
+        == 401
+    )
+    code = client.post("/api/auth/pairing-code").json()
+    with db() as c:
+        c.execute("UPDATE pairing_codes SET expires_at=now()")
+        c.execute("INSERT INTO users(device_token_hash) VALUES ('test-only')")
+    assert (
+        client.post("/api/auth/register", json={"pairing_code": code["pairing_code"]}).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            "/api/admin/stats", headers={"Authorization": "Bearer " + secret(), "X-User-Id": "2"}
+        ).status_code
+        == 403
+    )
+    assert client.get("/api/admin/stats").is_success
+    assert client.options(
+        "/api/me",
+        headers={"Origin": "capacitor://localhost", "Access-Control-Request-Method": "GET"},
+    ).is_success
+
+
+def test_reader(client, fixture_url):
+    create = client.post("/api/admin/articles", json={"url": fixture_url}).json()
+    aid = create["article_id"]
+    path = f"/api/articles/{aid}"
+    data = client.get(path).json()
+    assert data["image_url"].endswith("/photo.jpg")
+    quote = data["content_text"][:30]
+    mark = {"quote": quote, "start_offset": 0, "end_offset": 30, "note": "note"}
+    assert client.post(path + "/highlights", json={**mark, "quote": "wrong"}).status_code == 422
+    saved = client.post(path + "/highlights", json=mark).json()
+    assert saved["suffix"] and client.get(path).json()["highlights"] == [saved]
+    assert client.put(path + "/reaction", json={"value": 1}).is_success
+    assert client.get(path).json()["reaction"] == 1
+    assert client.get("/api/me").json()["likes_count"] == 1
+    assert client.delete(path + "/reaction").is_success
+    assert client.get("/api/me").json()["highlights_count"] == 1
+    assert client.delete(f"/api/highlights/{saved['id']}").is_success
+    assert client.get(path + "/highlights").json() == []
+    client.post(path + "/view", json={"scroll_pct": 40})
+    assert client.post(path + "/view", json={"scroll_pct": 30, "opened": False}).json() == {
+        "view_count": 1,
+        "max_scroll_pct": 40,
+    }
+    assert client.get("/api/next").json() is None
+    assert client.get("/api/recently-viewed").json()[0]["id"] == aid
+    assert (
+        client.patch(
+            "/api/me", json={"preferences_text": "trees", "display_name": "Reader"}
+        ).json()["display_name"]
+        == "Reader"
+    )
+    assert client.get("/api/me").json()["preferences_text"] == "trees"
+    assert client.get("/api/search?q=trees").json()[0]["id"] == aid
+
+
+def test_ranking_and_review(client):
+    for i, topic in enumerate(["trees", "cities", "biology", "trees", "bridges"], 1):
+        library.add_article(
+            f"https://example.org/{i}",
+            title=topic,
+            content_text=(topic + " ") * 200,
+            tags=["science", "history", "design"],
+        )
+    client.put("/api/articles/1/reaction", json={"value": 1})
+    client.post("/api/articles/1/view", json={})
+    client.put("/api/articles/2/reaction", json={"value": -1})
+    assert client.get("/api/feed").json()[0]["id"] == 4
+    discovery.push(1, [Pick(article_id=i, reason="pick") for i in (1, 2, 5, 3)], True)
+    assert [client.get("/api/next").json()["id"] for _ in range(2)] == [5, 3]
+    assert client.get("/api/next?after_article_id=4").json()["id"] != 4
+    page = client.get("/api/admin/articles?limit=2").json()
+    assert page["next_cursor"] == 4 and "content_text" not in page["items"][0]
+    assert client.get("/api/admin/articles?cursor=4").json()["items"][0]["id"] == 3
+    response = client.post(
+        "/api/admin/tags", json={"slug": "forest", "name": "trees", "description": "trees"}
+    )
+    assert response.json()["backfill"] == {"queued": 2, "auto_attached": 0}
+    with pytest.raises(ValueError):
+        library.resolve(library.reviews(5)["backfill"][0]["queue_id"], True)
+    for bad in ([], ["ai"] * 2, ["missing"], ["science", "ai", "health", "history"]):
+        with pytest.raises(ValueError):
+            library.set_article_tags(1, bad)
+    library.set_article_tags(1, ["forest"])
+    assert discovery.status()["backfill_pending"] == 1
+
+
