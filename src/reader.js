@@ -281,3 +281,66 @@ function endGesture(e) {
 panel.addEventListener('touchend', endGesture)
 panel.addEventListener('touchcancel', endGesture)
 
+function offset(root, node, index) {
+  const range = document.createRange()
+  range.setStart(root, 0)
+  range.setEnd(node, index)
+  return range.toString().length
+}
+document.addEventListener('selectionchange', () => {
+  const s = getSelection(),
+    root = $('.copy')
+  floating.hidden = true
+  if (!s.rangeCount || s.isCollapsed || panel.hidden || !root) return
+  const r = s.getRangeAt(0)
+  if (!root.contains(r.commonAncestorContainer)) return
+  selection = selectionData(
+    root.textContent,
+    offset(root, r.startContainer, r.startOffset),
+    offset(root, r.endContainer, r.endOffset),
+  )
+  if (!selection) return
+  const rect = r.getBoundingClientRect()
+  floating.style.top = Math.max(80, Math.min(rect.bottom + 10, innerHeight - 205)) + 'px'
+  floating.hidden = false
+})
+floating.onpointerdown = (e) => e.preventDefault()
+floating.onclick = () => saveMark(selection)
+function saveMark(data) {
+  if (!data) return
+  const item = current
+  getSelection().removeAllRanges()
+  run(async () => {
+    const mark = await api(path(item.id) + '/highlights', 'POST', data)
+    if (!item.highlights.some((m) => m.id === mark.id)) item.highlights.push(mark)
+    if (current === item) renderMarks()
+  })
+}
+article.onclick = (e) => {
+  const root = e.target.closest('.copy')
+  if (!root) return
+  const existing = e.target.closest('mark')
+  if (existing) {
+    e.preventDefault()
+    const item = current,
+      id = Number(existing.dataset.id)
+    confirmAction('Remove highlight?', existing.textContent.slice(0, 140), 'Remove', async () => {
+      await api('/highlights/' + id, 'DELETE')
+      item.highlights = item.highlights.filter((h) => h.id !== id)
+      if (current === item) renderMarks()
+    })
+  } else if (pen) {
+    e.preventDefault()
+    const block = e.target.closest('p,li,blockquote,h1,h2,h3,h4,pre,figcaption') || root
+    const r = document.caretRangeFromPoint(e.clientX, e.clientY)
+    const start = offset(root, block, 0)
+    const pos =
+      r && block.contains(r.startContainer) ? offset(block, r.startContainer, r.startOffset) : 0
+    const sentences = new Intl.Segmenter('en', { granularity: 'sentence' }).segment(block.textContent)
+    const hit = sentences.containing(pos) || sentences.containing(0)
+    if (hit)
+      saveMark(
+        selectionData(root.textContent, start + hit.index, start + hit.index + hit.segment.length),
+      )
+  }
+}
