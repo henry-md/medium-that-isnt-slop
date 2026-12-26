@@ -1,15 +1,47 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>medium-that-isnt-slop</title>
-  <style>
-    :root {color-scheme:light dark; font: 17px system-ui; background:#10233b; color:#f8fafc}
-    body {margin:0; min-height:100dvh; display:grid; place-items:center; text-align:center}
-    h1 {font-size:clamp(2rem,10vw,4rem); letter-spacing:-.05em; margin:.35em 0}
-    p {color:#96e6d5; overflow-wrap:anywhere; margin:0 1rem}
-  </style>
-</head>
-<body><main><h1>Hello, world!</h1><p>medium-that-isnt-slop</p></main></body>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src https: http: data:; connect-src https: http:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Not Slop</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="masthead">
+        <div class="brand"><i></i>Not Slop</div>
+        <button aria-label="Search" id="search" hidden></button>
+      </div>
+      <div id="progress"></div>
+    </header>
+    <aside id="error" role="alert" hidden><span></span><button>Retry</button></aside>
+    <main>
+      <section id="welcome"><div class="skeleton"></div></section>
+      <section id="read" hidden><article></article></section>
+      <section id="recent" class="page" hidden></section>
+      <section id="profile" class="page" hidden></section>
+      <section id="admin" class="page" hidden></section>
+      <section id="find" class="page" hidden></section>
+    </main>
+    <div id="tools" hidden></div>
+    <nav aria-label="Main" hidden></nav>
+    <button id="selection" hidden>Highlight</button>
+    <div id="notice" role="status" hidden></div>
+    <dialog id="sheet">
+      <form method="dialog">
+        <h2></h2>
+        <p></p>
+        <button value="confirm" class="primary"></button><button value="cancel">Cancel</button>
+      </form>
+    </dialog>
+  </body>
 </html>
