@@ -46,3 +46,11 @@ The login-session job `com.henrydeutsch.mtis.dev` launches `/usr/bin/nohup` and 
 I updated the parent Mobile Apps README and SKILL and both phone-control guides. No shared executable changed. The offline pipeline checks passed, including 18 Node tests, shell checks, scaffolding and simulated release cases. I excluded the single malformed-name check that invokes the forbidden shipping command from the in-memory test run. The original pipeline file is unchanged.
 
 The Railway JSON passed the published schema. A separate `uv sync --frozen --no-dev --no-build --python-platform x86_64-unknown-linux-gnu` environment installed 75 packages from wheels, including FastEmbed 0.10.0 and ONNX Runtime 1.32.0. I did not build or run a Docker container, sign in to Railway, provision infrastructure, accept Apple agreements or run TestFlight. The [deployment steps](DEPLOY.md) remain for an authorized release.
+
+## Webhook update and live routine test (December 26–27, 2026, Eastern time)
+
+- Signing changed to `X-MTIS-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` with no Authorization header on webhook requests. `uv run pytest -q`: 7 passed. Local listener printed `verified HMAC signature` for a 43 → 49 raise.
+- Railway: GROKBOT_WEBHOOK_URL set to the Grok Bot routine webhook, redeployed (deployment 044e1cc2, SUCCESS), /healthz 200.
+- 11:56 PM: PUT /api/admin/target 41 → 46 (count 41). Delivery ccbc4047-6186-4cb2-8cfa-80df3db1a7fb returned HTTP 200 on the first attempt.
+- By the first poll at about 11:57 PM the routine had added 6 articles through MCP (count 47 ≥ target 46): The Mystery at the Heart of Physics That Only Math Can Solve; The Year Mathematics Changed Forever; Who Can Name the Bigger Number?; The Core of Fermat’s Last Theorem Just Got Superpowered; AI Comes for Quantum Field Theory, Partially Solving Yang-Mills Millennium Problem; How to Fold a Julia Fractal.
+- iPhone screenshots in test-artifacts/railway/: 05-webhook-launch.png, 06-webhook-next.png, 07-webhook-admin.png (Total articles 47, Target 46, Last webhook Sent, newest article at top), 08-webhook-new-article.png (new acko.net article renders in the reader).
