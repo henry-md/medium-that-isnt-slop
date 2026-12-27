@@ -28,7 +28,11 @@ export function selectionData(text, from, to) {
 
 export function paint(root, marks) {
   const text = root.textContent
-  const ranges = marks.map((m) => ({ start: locate(text, m), mark: m })).filter((r) => r.start >= 0)
+  const ranges = marks
+    .map((m) => ({ start: locate(text, m), mark: m }))
+    .filter((r) => r.start >= 0)
+    // Paint from the end so earlier wraps do not shift later UTF-16 offsets.
+    .sort((a, b) => b.start - a.start || b.mark.id - a.mark.id)
   if (!ranges.length) return
   for (const { start, mark } of ranges) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
@@ -48,7 +52,11 @@ export function paint(root, marks) {
       r.setEnd(node, Math.min(node.length, end - offset))
       const el = document.createElement('mark')
       el.dataset.id = mark.id
-      r.surroundContents(el)
+      try {
+        r.surroundContents(el)
+      } catch {
+        // Overlapping or odd DOM boundaries skip this node; other marks still render.
+      }
     }
   }
 }

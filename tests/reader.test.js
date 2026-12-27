@@ -15,6 +15,12 @@ test('a shifted selection uses context to find the correct repeated quote', () =
   assert.equal(locate(text, mark), text.lastIndexOf('It was'))
   assert.equal(locate('gone', mark), -1)
 })
+test('trimmed selections map to exclusive Unicode offsets for the server', () => {
+  const text = 'alpha  beta  gamma'
+  const mark = selectionData(text, 5, 13)
+  assert.deepEqual(mark, { quote: 'beta', start_offset: 7, end_offset: 11 })
+  assert.equal(locate(text, { ...mark, prefix: 'a  ', suffix: '  g' }), 7)
+})
 test('10,000 rows stay within a fixed window and include the last item', () => {
   const height = 473
   let end
