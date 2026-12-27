@@ -22,10 +22,10 @@ test('once armed, further moves keep the swipe even if dx shrinks', () => {
   assert.equal(shouldArmSwipe(12, 1, 45), true)
 })
 
-test('commit requires a long drag, a flick, or a back stack for left swipes', () => {
-  assert.equal(shouldCommitSwipe(90, 400, false), true)
-  assert.equal(shouldCommitSwipe(40, 40, false), true)
+test('commit requires a long drag, a flick, or a back stack for right swipes', () => {
+  assert.equal(shouldCommitSwipe(-90, 400, false), true)
+  assert.equal(shouldCommitSwipe(-40, 40, false), true)
   assert.equal(shouldCommitSwipe(20, 400, false), false)
-  assert.equal(shouldCommitSwipe(-90, 400, false), false)
-  assert.equal(shouldCommitSwipe(-90, 400, true), true)
+  assert.equal(shouldCommitSwipe(90, 400, false), false)
+  assert.equal(shouldCommitSwipe(90, 400, true), true)
 })

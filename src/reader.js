@@ -1,3 +1,4 @@
+import { readingClock } from './view-clock.js'
 import { account, api } from './config.js'
 import { $, escapeText as esc, icon, loading, toast, confirmAction, run } from './ui.js'
 import { paint, selectionData } from './anchors.js'
@@ -50,27 +51,63 @@ async function slide(from, to, duration, easing = 'ease-in-out') {
   article.getAnimations().forEach((a) => a.cancel())
 }
 
-function saveView(a, opened = false) {
-  const scroll_pct = Math.min(100, Math.max(0, depth()))
-  if (!opened && scroll_pct <= lastSent) return
-  lastSent = scroll_pct
-  return run(() => api(path(a.id) + '/view', 'POST', { opened, scroll_pct }))
+let clock, viewTimer, viewed, restoredAt = 0, appPaused = false
+let focused = document.hasFocus()
+
+function visibleStory() {
+  return Boolean(current && !panel.hidden && !changing && !document.hidden && focused && !appPaused)
 }
 
-panel.addEventListener(
-  'scroll',
-  () => {
-    progress()
-    if (!current || panel.hidden) return
+function updateViewClock() {
+  clearTimeout(viewTimer)
+  if (!clock) return
+  clock.activate(visibleStory())
+  if (clock.claim()) {
     const item = current
-    localStorage.setItem(key + '-scroll', panel.scrollTop)
-    clearTimeout(scrollTimer)
-    scrollTimer = setTimeout(() => {
-      if (current === item) saveView(item)
-    }, 550)
-  },
-  { passive: true },
-)
+    const scroll_pct = Math.max(0, Math.min(100, depth()))
+    run(async () => {
+      await api(path(item.id) + '/view', 'POST', { opened: true, scroll_pct })
+      if (current === item) {
+        viewed = true
+        lastSent = scroll_pct
+      }
+    })
+  }
+  const delay = clock.delay()
+  if (delay !== null) viewTimer = setTimeout(updateViewClock, delay)
+}
+
+panel.addEventListener('scroll', () => {
+  progress()
+  if (!visibleStory()) return
+  localStorage.setItem(key + '-scroll', panel.scrollTop)
+  if (panel.scrollTop > 0 && panel.scrollTop !== restoredAt) clock?.scroll()
+  updateViewClock()
+  const item = current
+  const scroll_pct = Math.max(0, Math.min(100, depth()))
+  if (!viewed || scroll_pct <= lastSent) return
+  clearTimeout(scrollTimer)
+  scrollTimer = setTimeout(async () => {
+    if (current !== item || !viewed) return
+    try {
+      await api(path(item.id) + '/view', 'POST', { opened: false, scroll_pct })
+      if (current === item) lastSent = Math.max(lastSent, scroll_pct)
+    } catch {
+      // A later scroll can retry depth. The qualified view has already been saved.
+    }
+  }, 550)
+}, { passive: true })
+
+window.addEventListener('blur', () => { focused = false; updateViewClock() })
+window.addEventListener('focus', () => { focused = true; updateViewClock() })
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) focused = document.hasFocus()
+  updateViewClock()
+})
+for (const [name, paused] of [['pause', true], ['resume', false]])
+  document.addEventListener(name, () => { appPaused = paused; updateViewClock() })
+for (const [name, paused] of [['pagehide', true], ['pageshow', false]])
+  window.addEventListener(name, () => { appPaused = paused; updateViewClock() })
 
 function actions() {
   if (!current) {
@@ -81,6 +118,8 @@ function actions() {
   bar.innerHTML = `
     <button aria-label="Like" aria-pressed="${current.reaction === 1}">${icon('Like')}</button>
     <button aria-label="Dislike" aria-pressed="${current.reaction === -1}">${icon('Like')}</button>
+    <button aria-label="Why?" title="Reaction comment">${current.reaction_comment ? 'Why ✓' : 'Why?'}</button>
+    <button aria-label="Remove article" title="Remove article">×</button>
     <button aria-label="Highlight mode" aria-pressed="${pen}">${icon('pen')}</button>
     <button aria-label="Next" class="primary">${current.reaction === -1 ? 'Skip to next' : 'Next'} ${icon('arrow')}</button>`
 }
@@ -90,6 +129,33 @@ bar.onclick = (event) => {
   if (!button) return
   const label = button.ariaLabel
   if (label === 'Next') return run(advance)
+  if (label === 'Remove article') return run(() => removeStory(current.id))
+  if (label === 'Why?') {
+    if (!current.reaction) return toast('Like or dislike the article first.')
+    const item = current
+    const dialog = $('#comment-dialog')
+    const form = $('form', dialog)
+    form.comment.value = item.reaction_comment || ''
+    form.onsubmit = (event) => {
+      if (event.submitter?.value !== 'save') return
+      event.preventDefault()
+      const comment = form.comment.value
+      const save = form.querySelector('[value=save]')
+      run(async () => {
+        save.disabled = true
+        try {
+          const updated = await api(path(item.id) + '/reaction', 'PUT', { value: item.reaction, comment })
+          item.reaction_comment = updated.comment
+          dialog.close()
+          if (current === item) actions()
+        } finally {
+          save.disabled = false
+        }
+      })
+    }
+    dialog.showModal()
+    return
+  }
   if (label === 'Highlight mode') {
     pen = !pen
     panel.classList.toggle('marking', pen)
@@ -109,6 +175,7 @@ bar.onclick = (event) => {
         remove ? undefined : { value },
       )
       item.reaction = updated.value
+      item.reaction_comment = updated.comment || null
     } finally {
       actions()
     }
@@ -117,14 +184,18 @@ bar.onclick = (event) => {
 
 function restoreScroll(y) {
   panel.scrollTop = y
+  restoredAt = panel.scrollTop
   progress()
   const imgs = [...article.querySelectorAll('img')].filter((img) => !img.complete)
   if (!imgs.length) return
+  const itemId = current.id
   let left = imgs.length
   const settle = () => {
     if (--left > 0) return
     // Images can grow the page after the first paint; keep the saved reading spot.
+    if (current?.id !== itemId || panel.scrollTop !== restoredAt) return
     if (Math.abs(panel.scrollTop - y) > 2) panel.scrollTop = y
+    restoredAt = panel.scrollTop
     progress()
   }
   for (const img of imgs) {
@@ -164,8 +235,9 @@ function render(item) {
       <div class="chips">${(item.tag_names?.length ? item.tag_names : item.tags.map((tag) => tag.replaceAll('-', ' ')))
         .map((tag) => `<span>${esc(tag)}</span>`).join('')}</div>
       <div class="reason">${esc(reason)}</div>
+      <a class="original" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${item.paywalled ?
+        'Member-only on Medium · Read the full story ↗' : 'Read at ' + esc(item.source_domain) + ' ↗'}</a>
       <div class="copy"></div>
-      <a class="original" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">Read at ${esc(item.source_domain)} ↗</a>
     </div>`
   const img = $('.hero img')
   if (img) img.onerror = () => (img.hidden = true)
@@ -186,7 +258,7 @@ document.addEventListener('visibilitychange', async () => {
   }
 })
 async function requestNext(after) {
-  const a = await api('/next' + (after ? '?after_article_id=' + after : ''))
+  const a = await api('/next?peek=true' + (after ? '&after_article_id=' + after : ''))
   if (a?.image_url) new Image().src = a.image_url
   return a
 }
@@ -206,8 +278,12 @@ async function show(item, scroll = 0) {
   panel.classList.remove('marking')
   floating.hidden = true
   clearTimeout(scrollTimer)
+  clearTimeout(viewTimer)
+  clock = readingClock()
+  viewed = false
   if (!item) {
     current = null
+    localStorage.removeItem(key)
     actions()
     article.innerHTML =
       '<div class="empty">You’ve read the whole library. Revisit a story in Recent.</div>'
@@ -221,9 +297,8 @@ async function show(item, scroll = 0) {
   actions()
   render(item)
   restoreScroll(scroll)
-  // Prefetch the next pick immediately so swipe-right does not wait on the view POST.
   prime()
-  await saveView(item, true)
+  updateViewClock()
 }
 export async function startReader(prefetched) {
   if (current) return
@@ -258,6 +333,7 @@ export function syncReader() {
   actions()
   progress()
   if (panel.hidden) floating.hidden = true
+  updateViewClock()
 }
 export async function openStory(id) {
   const item = await api(path(id))
@@ -268,6 +344,20 @@ export async function openStory(id) {
   localStorage.removeItem(key + '-next')
   await show(item)
 }
+export async function removeStory(id) {
+  const result = await api(path(id), 'DELETE')
+  for (let i = stack.length - 1; i >= 0; i--)
+    if (stack[i].item.id === id) stack.splice(i, 1)
+  prefetch = null
+  localStorage.removeItem(key + '-next')
+  document.dispatchEvent(new CustomEvent('collectionchange', { detail: { id, count: result.article_count } }))
+  if (current?.id === id) {
+    await show(null)
+    if (!panel.hidden) await startReader()
+  }
+  toast('Article removed.')
+}
+
 async function advance(back = false) {
   if (changing || !current) return
   if (back && !stack.length) {
@@ -275,13 +365,25 @@ async function advance(back = false) {
     return
   }
   changing = true
+  updateViewClock()
   const duration = reduced() ? 0 : 170
   const direction = transitionDirection(back)
   const from = article.style.transform || 'none'
   try {
     let next
     if (back) {
-      next = stack.pop()
+      while (!next && stack.length) {
+        const entry = stack.pop()
+        try {
+          next = { ...entry, item: { ...await api(path(entry.item.id)), reason: entry.item.reason } }
+        } catch (error) {
+          if (error.status !== 404) {
+            stack.push(entry)
+            throw error
+          }
+        }
+      }
+      if (!next) return
     } else {
       // Finish the exit while the next pick resolves so a slow /next never leaves a
       // half-swiped article on screen.
@@ -329,6 +431,7 @@ async function advance(back = false) {
   } finally {
     changing = false
     article.style.transform = ''
+    updateViewClock()
   }
 }
 
@@ -377,7 +480,7 @@ function endGesture(e) {
   if (!dx) return
   suppressClick()
   if (e.type === 'touchend' && shouldCommitSwipe(dx, performance.now() - t, stack.length > 0)) {
-    run(() => advance(dx < 0))
+    run(() => advance(dx > 0))
   } else {
     const duration = reduced() ? 0 : 170
     run(() => slide(article.style.transform || 'none', 'none', duration, 'ease-out'))

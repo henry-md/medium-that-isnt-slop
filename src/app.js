@@ -1,5 +1,7 @@
 import { account, api, server, session } from './config.js'
-import { admin } from './admin.js'
+import { addControls, refreshAddStats } from './admin.js'
+import { browseLibrary } from './library-list.js'
+import { showChat } from './chat.js'
 import { startReader, openStory, syncReader } from './reader.js'
 import { $, escapeText as esc, icon, loading, rows, run, toast } from './ui.js'
 
@@ -7,11 +9,21 @@ const welcome = $('#welcome'),
   nav = $('nav')
 let user,
   active = 'welcome',
-  earlyArticle
+  earlyArticle,
+  mode = 'swipe',
+  expanded = false,
+  searchScope = 'read'
 
 function showTab(tab) {
   active = tab
-  for (const section of document.querySelectorAll('main>section')) section.hidden = section.id !== tab
+  const sectionId = tab === 'read' && mode === 'list' ? 'library-list' : tab
+  for (const section of document.querySelectorAll('main>section')) section.hidden = section.id !== sectionId
+  $('#search').hidden = !['read', 'recent', 'find'].includes(tab)
+  $('#search').setAttribute('aria-label', tab === 'find' ? 'Close search' : 'Search')
+  $('#search').innerHTML = icon(tab === 'find' ? 'back' : 'search')
+  $('#read-controls').hidden = tab !== 'read'
+  $('#add-controls').hidden = tab !== 'read' || !expanded
+  showChat(tab === 'chat')
   for (const button of nav.children)
     button.setAttribute('aria-current', button.dataset.tab === tab ? 'page' : 'false')
   syncReader()
@@ -19,11 +31,17 @@ function showTab(tab) {
 function navigate(tab, id) {
   $('#error').hidden = true
   if (active === 'profile' && $('#profile output')) $('#profile output').textContent = ''
+  if (id) mode = 'swipe'
   showTab(tab)
-  if (tab !== 'read') $('#' + tab).scrollTop = 0
-  if (tab === 'read')
+  if (!['read', 'chat'].includes(tab)) $('#' + tab).scrollTop = 0
+  if (tab === 'read') {
+    $('#read-mode').textContent = mode === 'swipe' ? 'Title list' : 'Swipe view'
+    $('#read-mode').setAttribute('aria-pressed', String(mode === 'list'))
+    run(refreshCount)
+    if (mode === 'list') return run(browseLibrary)
     return run(id ? () => openStory(id) : () => startReader(earlyArticle))
-  run({ profile, recent, admin, find }[tab])
+  }
+  if (tab !== 'chat') run({ profile, recent, find }[tab])
 }
 nav.onclick = (e) => {
   const button = e.target.closest('[data-tab]')
@@ -34,7 +52,39 @@ $('main').addEventListener('click', (e) => {
   if (button) navigate('read', Number(button.dataset.id))
 })
 $('#search').innerHTML = icon('search')
-$('#search').onclick = () => navigate(active === 'find' ? 'read' : 'find')
+$('#search').onclick = () => {
+  if (active === 'find') return navigate(searchScope)
+  if (!['read', 'recent'].includes(active)) return
+  searchScope = active
+  navigate('find')
+}
+
+async function refreshCount() {
+  $('#article-count').textContent = (await api('/collection')).article_count + ' articles'
+}
+function readingControls() {
+  $('#read-controls').innerHTML = `<span id="article-count" role="status"></span>
+    <button id="read-mode" aria-pressed="false">Title list</button>
+    <button id="add-toggle" aria-label="Add article controls" aria-controls="add-controls" aria-expanded="false">+</button>`
+  $('#read-mode').onclick = () => {
+    mode = mode === 'swipe' ? 'list' : 'swipe'
+    navigate('read')
+  }
+  $('#add-toggle').onclick = () => {
+    expanded = !expanded
+    $('#add-toggle').setAttribute('aria-expanded', expanded)
+    $('#add-toggle').textContent = expanded ? '−' : '+'
+    $('#add-controls').hidden = !expanded
+    if (expanded) run(() => addControls(user.is_admin))
+  }
+}
+document.addEventListener('collectionchange', (event) => {
+  if (event.detail.count !== undefined)
+    $('#article-count').textContent = event.detail.count + ' articles'
+  else run(refreshCount)
+  if (event.detail.added && active === 'read' && mode === 'swipe') run(() => startReader())
+  if (!event.detail.added && expanded) run(refreshAddStats)
+})
 
 function settings(parent) {
   parent.insertAdjacentHTML(
@@ -95,14 +145,14 @@ async function boot(code) {
     throw e
   }
   welcome.innerHTML = ''
-  nav.innerHTML = ['Read', 'Recent', 'Profile', ...(user.is_admin ? ['Admin'] : [])]
+  nav.innerHTML = ['Read', 'Recent', 'Chat', 'Profile']
     .map(
       (name) =>
         `<button aria-label="${name}" data-tab="${name.toLowerCase()}">${icon(name)}${name}</button>`,
     )
     .join('')
   nav.hidden = false
-  $('#search').hidden = false
+  readingControls()
   navigate('read')
 }
 async function profile() {
@@ -168,7 +218,7 @@ async function recent() {
       offset += result.length
       done = all && result.length < limit
       if (!offset) {
-        list.innerHTML = '<p>Articles you open will appear here.</p>'
+        list.innerHTML = '<p>Articles you read will appear here.</p>'
         button.hidden = true
       } else if (!all && result.length < limit) {
         // Already showing the full history — nothing left to expand.
@@ -205,33 +255,38 @@ async function recent() {
 }
 function find() {
   const page = $('#find')
-  page.innerHTML = `<h1>Search</h1><form class="lookup"><input type="search" required placeholder="Search by topic" aria-label="Search by topic" enterkeyhint="search" autocomplete="off"><button class="primary">Go</button></form><div></div>`
-  const form = $('form', page),
-    results = $('div', page)
-  form.onsubmit = (e) => {
-    e.preventDefault()
-    const input = $('input', form)
-    input.blur()
-    const term = input.value.trim()
-    if (!term) {
-      results.innerHTML = '<p>Enter a search term.</p>'
-      input.value = ''
-      input.focus()
+  page.innerHTML = `<h1>${searchScope === 'recent' ? 'Search Recent' : 'Search Read'}</h1>
+    <form class="lookup"><label>Search mode<select name="mode">
+      <option value="fuzzy">Fuzzy</option><option value="semantic">Semantic</option></select></label>
+      <label>Search term<input type="search" name="term" placeholder="Title, author or topic"
+        autocomplete="off" enterkeyhint="search"></label><button class="primary">Search</button></form>
+    <div aria-live="polite"></div>`
+  const form = $('form', page), results = $('div', page)
+  const scope = searchScope
+  let request = 0, debounce
+  const search = async () => {
+    const call = ++request
+    const q = form.term.value.trim()
+    if (!q) {
+      results.innerHTML = ''
       return
     }
-    const query = encodeURIComponent(term)
     results.innerHTML = loading
-    run(async () => {
-      try {
-        results.innerHTML =
-          rows(await api('/search?q=' + query)) || '<p>No matching articles.</p>'
-      } catch (err) {
-        results.innerHTML = ''
-        throw err
-      }
-    })
+    try {
+      const items = await api('/search?' + new URLSearchParams({ q, mode: form.mode.value, scope }))
+      if (request === call && form.isConnected) results.innerHTML = rows(items) || '<p>No matching articles.</p>'
+    } catch (error) {
+      if (request === call && form.isConnected) results.textContent = error.message
+    }
   }
-  $('input', form).focus()
+  form.onsubmit = (e) => { e.preventDefault(); clearTimeout(debounce); void search() }
+  form.mode.onchange = () => { clearTimeout(debounce); void search() }
+  form.term.oninput = () => {
+    request++
+    clearTimeout(debounce)
+    debounce = setTimeout(search, 200)
+  }
+  form.term.focus()
 }
 window.addEventListener('online', () => {
   if (!$('#error').hidden) $('#error button').click()

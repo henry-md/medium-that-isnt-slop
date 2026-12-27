@@ -15,12 +15,12 @@ test('vertical scroll wins over a weak diagonal so reading is not interrupted', 
   assert.equal(classifyAxis(3, 40, true), 'x')
 })
 
-test('right swipe advances; left swipe only restores when history exists', () => {
-  assert.equal(shouldAdvance(90, 200, false), true)
-  assert.equal(shouldAdvance(-90, 200, false), false)
-  assert.equal(shouldAdvance(-90, 200, true), true)
-  assert.equal(shouldAdvance(40, 40, false), true) // fast flick
-  assert.equal(shouldAdvance(40, 400, false), false)
+test('left swipe advances; right swipe only restores when history exists', () => {
+  assert.equal(shouldAdvance(-90, 200, false), true)
+  assert.equal(shouldAdvance(90, 200, false), false)
+  assert.equal(shouldAdvance(90, 200, true), true)
+  assert.equal(shouldAdvance(-40, 40, false), true) // fast flick
+  assert.equal(shouldAdvance(-40, 400, false), false)
   assert.equal(shouldAdvance(20, 10, false), false)
 })
 
@@ -50,6 +50,6 @@ test('forward pick never reuses the article already on screen', () => {
 })
 
 test('transition direction matches Medium-style stack motion', () => {
-  assert.equal(transitionDirection(false), 1)
-  assert.equal(transitionDirection(true), -1)
+  assert.equal(transitionDirection(false), -1)
+  assert.equal(transitionDirection(true), 1)
 })
