@@ -475,6 +475,22 @@ dialog h2 {
   margin: 10px 0 18px;
   font-size: 15px;
 }
+.liked-tags {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 24px;
+}
+.liked-tags li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+  line-height: 1.45;
+}
+.liked-tags .weight {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sub);
+}
 .page .counts {
   margin-top: -10px;
 }
