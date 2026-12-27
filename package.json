@@ -1,0 +1,13 @@
+{
+  "name": "mediumthatisntslop",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node -e \"require('node:fs').cpSync('src','www',{recursive:true})\""
+  },
+  "dependencies": {
+    "@capacitor/cli": "9.2.1",
+    "@capacitor/core": "9.2.1",
+    "@capacitor/ios": "9.2.1"
+  }
+}
