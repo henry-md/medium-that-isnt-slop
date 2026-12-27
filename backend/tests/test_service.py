@@ -192,3 +192,28 @@ def test_webhook(client, monkeypatch):
     )
     with db() as c:
         assert one(c, "SELECT count(*) n FROM webhook_deliveries")["n"] == 5
+
+
+def test_credit_lines():
+    html_in = (
+        "<p>The new proof shows that two distant realms always match.</p>"
+        "<p>Nash Weerasekera for Quanta Magazine</p>"
+        "<p>Kristina Armitage/Quanta Magazine</p>"
+        "<p>In 1994 Andrew Wiles proved the theorem, building on work for Quanta Magazine readers know well.</p>"
+    )
+    markup, plain = scraper.clean(html_in, "https://www.quantamagazine.org")
+    assert "Weerasekera" not in plain and "Armitage" not in plain
+    assert "two distant realms" in plain and "Andrew Wiles" in plain
+    assert scraper.is_credit("Olena Shmahalo/Quanta Magazine")
+    assert scraper.is_credit("Photo: Jane Doe")
+    assert not scraper.is_credit("Mathematicians at Quanta Magazine say the proof is new and surprising to many.")
+    assert not scraper.is_credit("A tale of numbers that like to turn")
+
+
+def test_merge_tag(client):
+    library.create_tag("dup-x1", "Dup", "Duplicate tag for merge test")
+    assert library.merge_tag("dup-x1", "dup-main")["renamed"]
+    library.create_tag("dup-x2", "Dup", "Second duplicate for merge test")
+    assert library.merge_tag("dup-x2", "dup-main") == {"renamed": False, "merged_into": "dup-main"}
+    slugs = [t["slug"] for t in library.list_tags()]
+    assert "dup-main" in slugs and "dup-x2" not in slugs and "dup-x1" not in slugs

@@ -116,6 +116,19 @@ function render(item) {
   renderMarks()
 }
 
+const isGrokPick = (item) => String(item?.reason || '').startsWith('Picked by Grok')
+// When the app returns to the foreground, refresh a prefetched fallback pick so a queue the
+// agent pushed in the meantime is used for the next swipe.
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !prefetch || changing) return
+  const pending = prefetch
+  const item = await pending.catch(() => null)
+  if (prefetch === pending && item && !isGrokPick(item)) {
+    prefetch = null
+    localStorage.removeItem(key + '-next')
+    prime()
+  }
+})
 async function requestNext(after) {
   const a = await api('/next' + (after ? '?after_article_id=' + after : ''))
   if (a?.image_url) new Image().src = a.image_url
@@ -164,7 +177,13 @@ export async function startReader() {
   try {
     const item = await api(path(saved))
     item.reason = localStorage.getItem(key + '-reason')
-    const queued = JSON.parse(localStorage.getItem(key + '-next') || 'null')
+    let queued = JSON.parse(localStorage.getItem(key + '-next') || 'null')
+    // Only a Grok pick was consumed server-side; a fallback pick may be stale after an agent
+    // pushed a new queue, so drop it and ask /api/next again.
+    if (queued && !isGrokPick(queued)) {
+      localStorage.removeItem(key + '-next')
+      queued = null
+    }
     if (queued && queued.id !== item.id)
       prefetch = api(path(queued.id))
         .then((a) => ({ ...a, reason: queued.reason }))

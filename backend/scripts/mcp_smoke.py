@@ -14,7 +14,8 @@ from app.config import DEFAULT_SECRET
 TOOLS = set(
     """get_status list_users_preferences get_user_signals list_tags create_tag add_article
  add_articles_bulk set_article_tags list_untagged_or_backfill_queue resolve_backfill_item
- set_user_liked_tags push_recommendations search_articles get_article list_articles""".split()
+ set_user_liked_tags push_recommendations search_articles get_article list_articles
+ rescrape_articles delete_articles merge_tags""".split()
 )
 
 
@@ -78,6 +79,12 @@ async def smoke(base, key):
         )
         result = (await http.get("/api/next", headers=user)).raise_for_status().json()
         assert result["id"] == pick["id"] and result["reason"].startswith("Picked by Grok:")
+        # Clean up: drop articles this run created and fold the probe tag into the canonical one,
+        # so repeated smoke runs leave no duplicates behind. (The user's pending queue is replaced.)
+        created = [a["article_id"] for a in (submitted, article) if a["created"]]
+        if created:
+            await call("delete_articles", article_ids=created)
+        await call("merge_tags", source_slug=tag["tag"]["slug"], target_slug="writing", name="Writing")
         print(
             "MCP OK",
             len(TOOLS),
