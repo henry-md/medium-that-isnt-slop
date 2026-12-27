@@ -65,3 +65,16 @@ make mcp-smoke BASE_URL="$BASE_URL"
 ```
 
 The smoke command intentionally writes articles, a tag and recommendations. See [the MCP guide](MCP.md). Leave the webhook URL empty until the receiving endpoint is ready to validate the bearer, timestamp and signature.
+
+## Live deployment (December 26, 2026)
+
+Deployed with Railway CLI 4.11.1 to project `medium-that-isnt-slop` (https://railway.com/project/38c8a4b6-b672-4394-a9fa-bc9d2e35aaed), environment production.
+
+- `db`: image `pgvector/pgvector:pg17`, volume `db-volume` at /var/lib/postgresql/data, PGDATA in a subfolder. Its password lives only in Railway and in ~/.config/medium-that-isnt-slop/railway-db-password (mode 600) on Henry's Mac. Private networking only.
+- `backend`: Dockerfile build from backend/, public domain https://backend-production-cbc05716.up.railway.app (port 8787). MCP at /mcp. Variables: DATABASE_URL (references db), PORT, PUBLIC_BASE_URL (`https://${{RAILWAY_PUBLIC_DOMAIN}}`), SHARED_SECRET, GROKBOT_WEBHOOK_URL (unset = disabled).
+- Seeded through MCP with `uv run python -m scripts.seed_remote <BASE_URL>` (39 articles from seed_urls.txt), then `make mcp-smoke BASE_URL=...` passed.
+- The app's default server is the Railway URL (src/config.js). The simulator still uses http://127.0.0.1:8787. Profile > Server overrides it for local development.
+
+CLI 4.11.1 differences from the commands above: the subcommand is `railway variables --set K=V` (not `variable set`, no `--stdin`); `railway add --service db --image IMAGE --variables K=V` creates an image service in one step; `railway service status --all` does not exist (use `railway deployment list --service NAME`); `railway up --ci` may fail to stream build logs even when the build succeeds, so check `railway logs --service NAME --build` and the deployment list.
+
+To enable the webhook later: `railway variables --service backend --set GROKBOT_WEBHOOK_URL=<url>` (this redeploys).
