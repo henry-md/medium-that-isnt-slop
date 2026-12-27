@@ -32,13 +32,18 @@ try {
   await page.goto(app)
   await page.getByText(row.after_ids.length + ' articles', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Chat', exact: true }).click()
-  const cards = page.locator('.chat-card')
+  const turn = page.locator('[data-message-id=' + JSON.stringify(row.message_id) + ']')
+  const cards = turn.locator('.chat-card')
   await cards.first().waitFor()
-  const links = await cards.evaluateAll((items) => items.map((link) => link.href))
-  for (const card of row.cards) assert.ok(links.includes(card.url), 'Expected card link was missing')
-  await page.locator('.chat-card[href=' + JSON.stringify(row.cards[0].url) + ']').first().scrollIntoViewIfNeeded()
+  const rendered = await cards.evaluateAll((items) => items.map((link) => ({
+    url: link.href, title: link.querySelector('strong').textContent,
+  })))
+  assert.deepEqual(rendered, row.cards.map((card) => ({
+    url: card.url, title: card.title && card.title !== card.url ? card.title : 'Open original article',
+  })))
+  await cards.first().scrollIntoViewIfNeeded()
   await page.screenshot({ path: screenshot })
-  console.log('Headless WebKit rendered all ' + row.cards.length + ' author eval cards and verified their links.')
+  console.log('Headless WebKit verified titles and links for all ' + row.cards.length + ' author eval cards.')
 } finally {
   await browser.close()
 }

@@ -26,14 +26,13 @@ A fresh QA database needs public fixture articles for the seed command. Use the 
 
 ## Headless UI
 
-Run from the repository root. Install matching Playwright and WebKit binaries if they are absent. WebKit runs headlessly and uses no Chrome DevTools connection.
+Run from the repository root. Playwright is pinned in the lockfile. The first command installs both the dependencies and the matching WebKit binary. WebKit runs headlessly and uses no Chrome DevTools connection.
 
-    npm install --no-save --package-lock=false playwright
-    npx playwright install webkit
+    npm ci && npx playwright install webkit
     node tests/reader-batch-ux.mjs
     test-ios-app medium-that-isnt-slop
 
-If using an existing Playwright installation, set `PLAYWRIGHT_MODULE` to its absolute `index.mjs` path. The WebKit test serves the app on a private loopback port and mocks REST. It checks both swipe directions, the incoming animation, the add toggle, removal in both modes, Read and Recent search, live stages and reply visibility. The simulator command saves the XCTest result and screenshot under `test-artifacts/`. Run it without `--appium`. Keep the phone and Simulator GUI closed.
+If using an existing Playwright installation, set `PLAYWRIGHT_MODULE` to its absolute `index.mjs` path. The WebKit test serves the app on a private loopback port and mocks REST. It checks both swipe directions, the incoming animation, the add toggle, removal in both modes, Read and Recent search, live stages, publisher card titles and reply visibility. The simulator command saves the XCTest result and screenshot under `test-artifacts/`. Run it without `--appium`. Keep the phone and Simulator GUI closed.
 
 ## Fake account and live chat
 
@@ -47,13 +46,14 @@ Run production commands only as **Eval Test User**. The seed command creates the
     uv run python -m scripts.chat_latency --message-id MESSAGE_ID
     uv run python -m scripts.chat_latency --count 5 --parallel --output /tmp/reader-latency.json
     uv run python -m scripts.reader_evals --output /tmp/reader-evals.json
+    uv run python -m scripts.reader_evals --cases c --output /tmp/reader-author-eval.json
     uv run python -m scripts.reader_evals --harness --output /tmp/reader-harness.json
 
 Scripts default to production. Pass `--base http://127.0.0.1:8789 --token-file /path/to/local-eval-token` for a disposable backend. Store credential files with mode 600. Production paths are `~/.config/medium-that-isnt-slop/eval-user-token`, `~/.config/medium-that-isnt-slop/shared-secret` and `~/.config/medium-that-isnt-slop/chat-webhook-secret`.
 
-After the author eval, leave the static web server running and verify the live cards in headless WebKit from the repository root.
+After the author eval, leave the static web server running and verify the live cards in headless WebKit from the repository root. The check targets the specific author turn and compares every rendered title and link.
 
-    node tests/reader-live-ux.mjs /tmp/reader-evals.json /tmp/reader-live-cards.png
+    node tests/reader-live-ux.mjs /tmp/reader-author-eval.json /tmp/reader-live-cards.png
 
 For a disposable backend, set `READER_API_URL` and `EVAL_TOKEN_FILE` to match the earlier eval. Set `READER_WEB_URL` if the static server uses a different port. The script authorizes only the fake user in a temporary WebKit context.
 
@@ -68,5 +68,13 @@ The latency command prints IDs, stages and timings. Use `--message-id` to inspec
 | Chat UI | `src/chat.js`, `src/index.html`, chat rules in `src/style.css` | `tests/reader-batch-ux.mjs` |
 | Membership, removal, ranking | `backend/app/collections.py`, `discovery.py`, `library.py`, `api.py`, migration `005_collections.sql` | `backend/tests/test_reader_batch.py`, `test_search.py`, `test_service.py` |
 | Chat delivery, auth, callbacks | `backend/app/chat.py`, `main.py`, `tools.py`, migration `006_chat.sql` | `backend/tests/test_reader_batch.py`, `test_mcp.py` |
-| Author discovery and previews | `backend/app/authors.py`, `medium.py`, `scraper.py` | Scraper fixtures and the live author eval |
+| Author discovery and previews | `backend/app/authors.py`, `previews.py`, `medium.py`, `scraper.py` | `backend/tests/test_chat_followups.py`, scraper fixtures and the live author eval |
 | Live evidence and fixtures | `backend/app/eval_support.py`, `backend/scripts/{eval_user,chat_latency,reader_evals}.py`, `docs/VERIFICATION.md` | Fake-user REST, signed webhook, scoped MCP and callbacks |
+
+## Callback regressions
+
+From the repository root, run the raw HTTP, repeat-reply, database vector and preview tests with:
+
+    cd backend && uv run pytest -q tests/test_chat_followups.py
+
+Callbacks accept a top-level JSON object with `Content-Type: application/json`. Use the chat and message UUIDs from the webhook. Their full decimal integer values are also accepted. Callback text can be sent as `text`, `reply` or `message`. Stage names ignore case. The server logs a fixed validation reason for a callback 422, without logging the body or authorization header. A second successful reply POST returns `already_replied:true` and leaves the original reply and cards intact.

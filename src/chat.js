@@ -16,14 +16,7 @@ const requestId = () => {
 
 function cardTitle(card) {
   if (card.title && card.title !== card.url) return card.title
-  try {
-    const slug = decodeURIComponent(new URL(card.url).pathname.split('/').filter(Boolean).at(-1) || '')
-    const title = slug.replace(/\.(?:html?|php)$/, '').replace(/[-_]+/g, ' ').trim()
-    if (title.length > 3) return title[0].toUpperCase() + title.slice(1)
-  } catch {
-    // A preview without usable metadata can still point to its original URL.
-  }
-  return card.source_domain || card.url
+  return 'Open original article'
 }
 
 function turnHTML(m) {
@@ -39,7 +32,9 @@ function turnHTML(m) {
       ${m.stage === 'error' && !m.superseded_at ? '<button class="chat-retry">Retry</button>' : ''}
       ${m.reply ? `<div class="chat-reply">${esc(m.reply)}</div>` : ''}
       ${(m.cards || []).map((card) => `<a class="chat-card" href="${esc(card.url)}" target="_blank" rel="noopener noreferrer">
-        <span>${esc(card.source_domain)}</span><strong>${esc(cardTitle(card))}</strong>
+        <span>${[card.site_name || card.source_domain, card.author].filter(Boolean).map(esc).join(' · ')}</span>
+        <strong>${esc(cardTitle(card))}</strong>
+        ${card.excerpt ? `<small>${esc(card.excerpt)}</small>` : ''}
         ${card.note ? `<small>${esc(card.note)}</small>` : ''}</a>`).join('')}
     </div>`
 }
@@ -69,6 +64,7 @@ function render(messages, prepend = false, forceScroll = false) {
     if (!entry) {
       const node = document.createElement('div')
       node.className = 'chat-turn'
+      node.dataset.messageId = m.message_id
       log.insertBefore(node, prepend ? first : null)
       entry = { node }
       turns.set(m.message_id, entry)

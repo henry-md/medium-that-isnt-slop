@@ -12,5 +12,8 @@
     "@capacitor/ios": "9.2.1"
   },
   "smokeText": "Not Slop",
-  "type": "module"
+  "type": "module",
+  "devDependencies": {
+    "playwright": "1.62.0"
+  }
 }
