@@ -12,12 +12,12 @@ Names in square brackets describe arrays. Limits range from 1 to 100. The Python
 | `list_users_preferences()` | Lists user ID, display name, preferences and admin flag for each account. |
 | `get_user_signals(user_id, limit=50)` | Preferences, likes and dislikes with article IDs, titles, URLs and tags, quotes and notes, recent views, weighted interests and remaining eligible queue count. |
 | `list_tags()` | Canonical slug, name, description and article count for every tag. |
-| `create_tag(slug, name, description)` | Creates and embeds a unique tag. Returns `tag` and `backfill` with `auto_attached` and `queued` counts. Queued candidates include provisional attachments. |
+| `create_tag(slug, name, description)` | Creates and embeds a unique tag, then backfills existing articles. Rejects near-duplicates (same normalized name or trivial plural of an existing slug). Returns `tag` and `backfill` with `auto_attached` and `queued` counts. Queued candidates include provisional attachments. |
 | `add_article(url, title=None, author=None, content_html=None, content_text=None, image_url=None, published_at=None, excerpt=None, tags=None)` | A URL alone triggers server extraction. Supplied text or HTML needs a title and 150 words. HTML takes precedence. Use ISO dates and tag slugs. Returns `article_id`, `created`, `title`, `tags` and `word_count`. A duplicate preserves the existing article. |
 | `add_articles_bulk(urls)` | Up to 50 URLs, four jobs at once. Returns one result or error per URL in input order. |
 | `set_article_tags(article_id, tags, confidence=None)` | Replaces the assignment with one to three unique existing slugs. Confidence ranges from 0 to 1. Marks the article tagged and resolves outstanding suggestions. |
 | `list_untagged_or_backfill_queue(limit=50)` | Returns `untagged` and `needs_review` entries with ID, title, excerpt and current tags, plus `backfill` entries with queue ID, tag, article ID, title and similarity. |
-| `resolve_backfill_item(queue_id, accept)` | Accept or reject a single candidate. To change a full three-tag set, call `set_article_tags`. |
+| `resolve_backfill_item(queue_id, accept)` | Accept or reject a single candidate. Repeating the same decision is idempotent (`already_resolved: true`). An opposite decision after resolve raises. To change a full three-tag set, call `set_article_tags`. |
 | `set_user_liked_tags(user_id, tags)` | Replaces the list with objects containing `slug`, numeric `weight` and `reason`. An empty list clears it. |
 | `push_recommendations(user_id, items, replace=True)` | Each item has `article_id` and `reason`. Pass false to append. Returns the count queued and batch UUID. The reader prefixes the reason with "Picked by Grok". |
 | `search_articles(query, limit=10, exclude_viewed_by_user_id=None)` | Semantic matches with similarity. The optional user filter removes previous views. |
@@ -79,6 +79,6 @@ Use the authorized REST client to raise the target on port 8789 above both count
 | --- | --- |
 | `rescrape_articles(article_ids=[], source_domain=None)` | Re-scrapes with the current cleaner (up to 100), re-embeds when the embedded text changes, keeps ids, tags and history. Returns `changed`/`reembedded` per article. |
 | `delete_articles(article_ids)` | Deletes up to 50 articles. Tag links, queue entries, reactions, highlights and views cascade. |
-| `merge_tags(source_slug, target_slug, name=None)` | Re-points article tags, liked tags and backfill items to the target and deletes the source. Renames the source when the target slug does not exist. |
+| `merge_tags(source_slug, target_slug, name=None)` | Re-points article tags, liked tags and backfill items to the target and deletes the source. Overlapping backfill rows for the same article are collapsed (destination kept, similarity raised to the max) so UNIQUE(tag_id, article_id) is preserved. Renames the source when the target slug does not exist. |
 
 The scraper drops short image-credit lines among the first blocks ("X/Quanta Magazine", "X for Quanta Magazine", "Photo: X", "/Getty Images" and similar) and Quanta's leading "Introduction" marker. `mcp_smoke.py` now deletes the articles it created and merges its probe tag into `writing`.

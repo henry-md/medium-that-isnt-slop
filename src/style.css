@@ -323,7 +323,8 @@ h1 {
   background: var(--soft);
   padding: 5px 10px;
   border-radius: 20px;
-  text-transform: capitalize;
+  /* Names come from the tags table already cased (e.g. AI, Computer Science). */
+  text-transform: none;
 }
 .reason {
   margin: 0 0 21px;
