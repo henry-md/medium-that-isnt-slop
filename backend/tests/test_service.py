@@ -1,7 +1,7 @@
-import re
 import hashlib
 import hmac
 import json
+import re
 import time
 
 import numpy as np
@@ -94,6 +94,11 @@ def test_reader(client, fixture_url):
     )
     assert client.get("/api/me").json()["preferences_text"] == "trees"
     assert client.get("/api/search?q=trees").json()[0]["id"] == aid
+    assert client.patch("/api/me", json={"preferences_text": ""}).json()["preferences_text"] == ""
+    with db() as c:
+        assert one(c, "SELECT preferences_embedding IS NULL cleared FROM users WHERE id=1")[
+            "cleared"
+        ]
 
 
 def test_ranking_and_review(client):
@@ -206,7 +211,9 @@ def test_credit_lines():
     assert "two distant realms" in plain and "Andrew Wiles" in plain
     assert scraper.is_credit("Olena Shmahalo/Quanta Magazine")
     assert scraper.is_credit("Photo: Jane Doe")
-    assert not scraper.is_credit("Mathematicians at Quanta Magazine say the proof is new and surprising to many.")
+    assert not scraper.is_credit(
+        "Mathematicians at Quanta Magazine say the proof is new and surprising to many."
+    )
     assert not scraper.is_credit("A tale of numbers that like to turn")
 
 
@@ -217,3 +224,96 @@ def test_merge_tag(client):
     assert library.merge_tag("dup-x2", "dup-main") == {"renamed": False, "merged_into": "dup-main"}
     slugs = [t["slug"] for t in library.list_tags()]
     assert "dup-main" in slugs and "dup-x2" not in slugs and "dup-x1" not in slugs
+
+
+def test_preferences_reactions_and_queue(client):
+    """Preferences, likes/dislikes, liked tags and push_recommendations stay coherent for the agent."""
+    from app.tools import Interest
+
+    for i, topic in enumerate(["alpha", "beta", "gamma", "delta", "epsilon"], 1):
+        library.add_article(
+            f"https://example.org/signals/{i}",
+            title=topic,
+            content_text=(topic + " substance and systems ") * 40,
+            tags=[["science"], ["networking"], ["history"], ["design"], ["economics"]][i - 1],
+        )
+
+    # Whitespace-only preferences clear both the text (for MCP) and the embedding (for ranking).
+    assert (
+        client.patch("/api/me", json={"preferences_text": "   "}).json()["preferences_text"] == ""
+    )
+    with db() as c:
+        assert (
+            one(c, "SELECT preferences_embedding FROM users WHERE id=1")["preferences_embedding"]
+            is None
+        )
+    saved = client.patch(
+        "/api/me",
+        json={"preferences_text": " long essays about science ", "display_name": "Reader"},
+    ).json()
+    assert saved["preferences_text"] == "long essays about science"
+    assert discovery.preferences()[0]["preferences_text"] == "long essays about science"
+
+    # Like / dislike are reversible and show up in get_user_signals.
+    assert client.put("/api/articles/1/reaction", json={"value": 1}).json()["value"] == 1
+    assert client.put("/api/articles/1/reaction", json={"value": -1}).json()["value"] == -1
+    assert client.put("/api/articles/1/reaction", json={"value": 1}).json()["value"] == 1
+    assert client.delete("/api/articles/1/reaction").json()["value"] is None
+    client.put("/api/articles/1/reaction", json={"value": 1})
+    client.put("/api/articles/2/reaction", json={"value": -1})
+    client.post("/api/articles/1/view", json={})
+    client.post("/api/articles/2/view", json={})
+
+    discovery.set_liked(
+        1,
+        [
+            Interest(slug="science", weight=1.0, reason="Science essays"),
+            Interest(slug="networking", weight=0.4, reason="Protocols"),
+        ],
+    )
+    assert [t["slug"] for t in client.get("/api/me/liked-tags").json()] == ["science", "networking"]
+    signals = discovery.signals(1, 50)
+    assert signals["preferences_text"] == "long essays about science"
+    assert signals["likes"][0]["article_id"] == 1 and "science" in signals["likes"][0]["tags"]
+    assert signals["dislikes"][0]["article_id"] == 2
+    assert signals["liked_tags"][0]["slug"] == "science"
+
+    # LLM queue wins; viewed/disliked picks are skipped and retired so they can be re-queued.
+    discovery.push(
+        1,
+        [
+            Pick(article_id=1, reason="already read"),
+            Pick(article_id=2, reason="disliked"),
+            Pick(article_id=3, reason="first live pick"),
+            Pick(article_id=4, reason="second live pick"),
+        ],
+        True,
+    )
+    first = client.get("/api/next").json()
+    assert first["id"] == 3 and first["reason"] == "Picked by Grok: first live pick"
+    second = client.get("/api/next?after_article_id=3").json()
+    assert second["id"] == 4 and second["reason"].startswith("Picked by Grok:")
+    with db() as c:
+        pending = one(
+            c,
+            "SELECT count(*) n FROM recommendations WHERE user_id=1 AND consumed_at IS NULL",
+        )["n"]
+    assert pending == 0
+
+    # Append can refresh a previously ineligible article_id after it was retired.
+    discovery.push(1, [Pick(article_id=1, reason="retry after retire")], False)
+    client.delete("/api/articles/1/reaction")
+    with db() as c:
+        c.execute("DELETE FROM views WHERE user_id=1 AND article_id=1")
+    assert client.get("/api/next").json()["id"] == 1
+
+    # Empty queue falls back without repeating viewed or disliked articles.
+    discovery.push(1, [], True)
+    client.post("/api/articles/1/view", json={})
+    client.post("/api/articles/3/view", json={})
+    client.post("/api/articles/4/view", json={})
+    feed = client.get("/api/feed?limit=5").json()
+    assert feed and all(row["id"] not in {1, 2, 3, 4} for row in feed)
+    assert all(not row["reason"].startswith("Picked by Grok") for row in feed)
+    discovery.set_liked(1, [])
+    assert client.get("/api/me/liked-tags").json() == []

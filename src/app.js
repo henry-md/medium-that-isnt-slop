@@ -109,7 +109,16 @@ async function profile() {
       <button aria-label="Save preferences" class="primary">Save preferences</button>
     </form>
     <h2>Tags you like</h2>
-    ${tags.length ? tags.map((t) => `<p><b>${esc(t.name)}</b><br>${esc(t.reason)}</p>`).join('') : '<p>Grok will suggest tags here as you read.</p>'}
+    ${
+      tags.length
+        ? `<ul class="liked-tags">${tags
+            .map(
+              (t) =>
+                `<li><b>${esc(t.name)}</b>${t.weight != null ? ` <span class="weight">${Number(t.weight).toFixed(2)}</span>` : ''}<br>${esc(t.reason)}</li>`,
+            )
+            .join('')}</ul>`
+        : '<p>Grok will suggest tags here as you read.</p>'
+    }
     <details><summary>Pair another device</summary><button id="code">Generate pairing code</button><output></output></details>`
   $('#identity').oninput = () => ($('#identity button').textContent = 'Save preferences')
   $('#identity').onsubmit = (e) => {

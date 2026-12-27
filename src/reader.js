@@ -218,9 +218,19 @@ async function advance(back = false) {
   }
   changing = true
   try {
-    const next = back
-      ? stack.pop()
-      : { item: (await prefetch) || (await requestNext(current.id)), scroll: 0 }
+    let next
+    if (back) {
+      next = stack.pop()
+    } else {
+      let item = (await prefetch) || null
+      // A heuristic fallback may have been prefetched before the agent pushed a new
+      // queue. Prefer a fresh /next so Grok picks win without requiring a background/foreground cycle.
+      if (!item || !isGrokPick(item)) {
+        const fresh = await requestNext(current.id)
+        if (fresh) item = fresh
+      }
+      next = { item, scroll: 0 }
+    }
     if (!next.item) {
       prefetch = null
       toast('You’re all caught up.')
