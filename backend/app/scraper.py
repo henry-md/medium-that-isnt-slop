@@ -1,0 +1,225 @@
+import ipaddress
+import math
+import re
+import socket
+from datetime import datetime, timezone
+from html import escape
+from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
+
+import httpx
+import nh3
+import trafilatura
+from lxml import html
+
+LIMIT = 5_000_000
+ALLOWED = set(
+    "p h1 h2 h3 h4 blockquote ul ol li pre code em strong a img figure figcaption br hr".split()
+)
+UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
+
+
+def canonical(url):
+    u = urlsplit(url.strip())
+    if (
+        u.scheme not in ("http", "https")
+        or not u.hostname
+        or u.username is not None
+        or "\\" in u.netloc
+    ):
+        raise ValueError("Use an HTTP or HTTPS URL without credentials")
+    host = u.hostname.encode("idna").decode()
+    if ":" in host:
+        host = f"[{host}]"
+    if u.port and u.port != {"https": 443, "http": 80}[u.scheme]:
+        host += f":{u.port}"
+    query = urlencode(
+        [
+            (k, v)
+            for k, v in parse_qsl(u.query, keep_blank_values=True)
+            if not k.lower().startswith("utm_") and k.lower() not in ("fbclid", "gclid")
+        ]
+    )
+    return urlunsplit((u.scheme, host, u.path.rstrip("/") or "/", query, ""))
+
+
+def public_address(host, port):
+    try:
+        answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        raise ValueError("Could not resolve article host") from None
+    ips = [ipaddress.ip_address(a[4][0]) for a in answers]
+    if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+        raise ValueError("Only public article addresses are supported")
+    return str(next((ip for ip in ips if ip.version == 4), ips[0]))
+
+
+def download(url):
+    # Pin each validated address, including redirects, while retaining TLS hostname checks.
+    for _ in range(6):
+        canonical(url)
+        target = httpx.URL(url)
+        host = target.raw_host.decode()
+        ip = public_address(host, target.port or (443 if target.scheme == "https" else 80))
+        try:
+            with (
+                httpx.Client(timeout=12, trust_env=False) as client,
+                client.stream(
+                    "GET",
+                    target.copy_with(host=ip),
+                    headers={
+                        "User-Agent": UA,
+                        "Host": target.netloc.decode(),
+                        "Accept": "text/html,application/xhtml+xml",
+                    },
+                    extensions={"sni_hostname": host},
+                ) as r,
+            ):
+                if r.is_redirect and "location" in r.headers:
+                    url = urljoin(url, r.headers["location"])
+                    continue
+                r.raise_for_status()
+                data = bytearray()
+                for chunk in r.iter_bytes(chunk_size=65536):
+                    if len(data) + len(chunk) > LIMIT:
+                        raise ValueError("Article exceeds 5 MB")
+                    data.extend(chunk)
+                return bytes(data), url
+        except httpx.HTTPError as exc:
+            raise ValueError("Could not fetch article: " + type(exc).__name__) from None
+    raise ValueError("Too many redirects")
+
+
+def absolute(base, value):
+    if not value:
+        return None
+    try:
+        dest = urljoin(base, value.strip())
+        canonical(dest)
+        return dest
+    except ValueError:
+        return None
+
+
+def clean(markup, base, metadata=None):
+    doc = html.fragment_fromstring(
+        nh3.clean(
+            markup,
+            tags=ALLOWED,
+            attributes={"a": {"href"}, "img": {"src", "alt"}},
+            url_schemes={"http", "https"},
+        ),
+        create_parent="div",
+    )
+    for el in doc.xpath(".//img|.//a"):
+        attr = "src" if el.tag == "img" else "href"
+        value = absolute(base, el.get(attr))
+        if value and not (el.tag == "img" and "turbifycdn.com" in value):
+            el.set(attr, value)
+        elif el.tag == "img":
+            el.drop_tree()
+        else:
+            el.drop_tag()
+    if metadata:
+        for i, node in enumerate(list(doc)):
+            label = " ".join(node.text_content().split())
+            if i < 6 and (
+                label == metadata["title"]
+                or label == "Listen to this essay"
+                or re.match(r"^\d+ minute listen$|^This post is also available", label)
+                or (node.tag == "img" and i < 3 and metadata.get("image_url"))
+            ):
+                node.drop_tree()
+            elif i > 5 and re.fullmatch(
+                r"Also in (Biology|Physics|Mathematics|Computer Science)|More recent articles",
+                label,
+            ):
+                for rest in list(node.itersiblings()):
+                    rest.drop_tree()
+                node.drop_tree()
+                break
+    # Encode block breaks as text nodes so WebKit textContent has identical offsets.
+    for el in doc.iterdescendants():
+        if el.tag not in ("a", "em", "strong", "code", "img"):
+            el.tail = "\n" + (el.tail or "").lstrip()
+    markup = html.tostring(doc, encoding="unicode", method="html")[5:-6].strip()
+    plain = html.fragment_fromstring(markup, create_parent="div").text_content()
+    return markup, plain
+
+
+def scrape(url):
+    raw, base = download(url)
+    tree = html.fromstring(raw)
+    meta = trafilatura.extract_metadata(raw, default_url=base)
+    markup = trafilatura.extract(
+        raw,
+        url=base,
+        output_format="html",
+        include_comments=False,
+        include_links=True,
+        include_formatting=True,
+        include_images=True,
+    )
+    if not meta or not meta.title or not markup:
+        raise ValueError("Could not extract article and title")
+    images = tree.xpath(
+        '//meta[@property="og:image" or @name="twitter:image" or @property="twitter:image"]/@content'
+    )
+    if meta.author and "quantamagazine.org" in base:
+        meta.author = re.sub(
+            r" (January|February|March|April|May|June|July|August|September|October|November|December)$",
+            "",
+            meta.author,
+        )
+    return dict(
+        title=meta.title,
+        author=meta.author
+        or (
+            {
+                "paulgraham.com": "Paul Graham",
+                "danluu.com": "Dan Luu",
+                "jvns.ca": "Julia Evans",
+                "simonwillison.net": "Simon Willison",
+                "lilianweng.github.io": "Lilian Weng",
+            }.get(urlsplit(base).hostname.removeprefix("www."))
+        ),
+        published_at=meta.date,
+        image_url=absolute(base, meta.image or next(iter(images), None)),
+        content_html=markup,
+        site_name=meta.sitename,
+        base=base,
+    )
+
+
+def prepare(url, **provided):
+    data = {} if provided.get("content_text") or provided.get("content_html") else scrape(url)
+    data.update({k: v for k, v in provided.items() if v})
+    title = (data.get("title") or "").strip()
+    if not title:
+        raise ValueError("A title is required with supplied content")
+    markup = data.get("content_html") or "".join(
+        f"<p>{escape(p)}</p>" for p in data["content_text"].splitlines() if p.strip()
+    )
+    if len(markup.encode()) > LIMIT:
+        raise ValueError("Article exceeds 5 MB")
+    body, plain = clean(markup, data.get("base", url), data if "base" in data else None)
+    count = len(plain.split())
+    if count < 150:
+        raise ValueError("Article must contain at least 150 words")
+    date = data.get("published_at")
+    if date:
+        date = datetime.fromisoformat(date)
+        if not date.tzinfo:
+            date = date.replace(tzinfo=timezone.utc)
+    return dict(
+        url=canonical(url),
+        source_domain=urlsplit(url).hostname.removeprefix("www."),
+        title=title,
+        author=data.get("author"),
+        published_at=date,
+        image_url=absolute(url, data.get("image_url")),
+        excerpt=data.get("excerpt") or " ".join(plain.split())[:300].rsplit(" ", 1)[0] + "…",
+        content_html=body,
+        content_text=plain,
+        word_count=count,
+        reading_minutes=math.ceil(count / 230),
+    )
