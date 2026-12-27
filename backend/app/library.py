@@ -303,23 +303,21 @@ def highlights(c, uid, aid):
     )
 
 
-def detail(article_id, include_content=False, uid=None):
+def detail(article_id, include_content=False, uid=None, *, include_text=False):
+    """Load an article card or full body.
+
+    Reader responses omit content_text by default — it nearly doubles the JSON payload and the
+    WebView only renders content_html. Pass include_text=True when a caller needs the plain text.
+    """
     with db() as c:
-        extra = ",content_html,content_text" if include_content else ""
-        a = require(
-            one(
-                c,
-                f"SELECT {CARD},a.excerpt,{TAGS}{extra} FROM articles a WHERE a.id=%s",
-                (article_id,),
-            )
-        )
-        if uid:
-            reaction = one(
-                c,
-                "SELECT value FROM reactions WHERE user_id=%s AND article_id=%s",
-                (uid, article_id),
-            )
-            a.update(
-                reaction=reaction and reaction["value"], highlights=highlights(c, uid, article_id)
-            )
-        return a
+        cols = f"SELECT {CARD},a.excerpt,{TAGS}"
+        if include_content:
+            cols += ",content_html"
+            if include_text:
+                cols += ",content_text"
+        if uid is not None:
+            cols += ",(SELECT value FROM reactions WHERE user_id=%s AND article_id=a.id) AS reaction"
+            a = require(one(c, f"{cols} FROM articles a WHERE a.id=%s", (uid, article_id)))
+            a["highlights"] = highlights(c, uid, article_id)
+            return a
+        return require(one(c, f"{cols} FROM articles a WHERE a.id=%s", (article_id,)))

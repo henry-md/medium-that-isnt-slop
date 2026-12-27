@@ -59,6 +59,11 @@ def test_auth(client):
         "/api/me",
         headers={"Origin": "capacitor://localhost", "Access-Control-Request-Method": "GET"},
     ).is_success
+    local = client.options(
+        "/api/me",
+        headers={"Origin": "http://127.0.0.1:4173", "Access-Control-Request-Method": "GET"},
+    )
+    assert local.is_success and local.headers.get("access-control-allow-origin") == "http://127.0.0.1:4173"
 
 
 def test_reader(client, fixture_url):
@@ -67,7 +72,9 @@ def test_reader(client, fixture_url):
     path = f"/api/articles/{aid}"
     data = client.get(path).json()
     assert data["image_url"].endswith("/photo.jpg")
-    quote = data["content_text"][:30]
+    assert "content_html" in data and "content_text" not in data
+    with db() as c:
+        quote = one(c, "SELECT content_text FROM articles WHERE id=%s", (aid,))["content_text"][:30]
     mark = {"quote": quote, "start_offset": 0, "end_offset": 30, "note": "note"}
     assert client.post(path + "/highlights", json={**mark, "quote": "wrong"}).status_code == 422
     saved = client.post(path + "/highlights", json=mark).json()

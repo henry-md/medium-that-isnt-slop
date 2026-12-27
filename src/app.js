@@ -1,4 +1,4 @@
-import { api, server, session } from './config.js'
+import { account, api, server, session } from './config.js'
 import { admin } from './admin.js'
 import { startReader, openStory, syncReader } from './reader.js'
 import { $, escapeText as esc, icon, loading, rows, run, toast } from './ui.js'
@@ -6,7 +6,8 @@ import { $, escapeText as esc, icon, loading, rows, run, toast } from './ui.js'
 const welcome = $('#welcome'),
   nav = $('nav')
 let user,
-  active = 'welcome'
+  active = 'welcome',
+  earlyArticle
 
 function showTab(tab) {
   active = tab
@@ -20,7 +21,8 @@ function navigate(tab, id) {
   if (active === 'profile' && $('#profile output')) $('#profile output').textContent = ''
   showTab(tab)
   if (tab !== 'read') $('#' + tab).scrollTop = 0
-  if (tab === 'read') return run(id ? () => openStory(id) : startReader)
+  if (tab === 'read')
+    return run(id ? () => openStory(id) : () => startReader(earlyArticle))
   run({ profile, recent, admin, find }[tab])
 }
 nav.onclick = (e) => {
@@ -72,7 +74,14 @@ async function boot(code) {
       const result = await api('/auth/register', 'POST', code ? { pairing_code: code } : {})
       session.token = result.device_token
     }
+    // Overlap profile fetch with the saved article so cold start reaches first paint sooner.
+    const saved = localStorage.getItem(account + 'current')
+    const pending = saved ? api('/articles/' + saved).catch((e) => e) : null
     user = await api('/me')
+    if (pending) {
+      const result = await pending
+      earlyArticle = result instanceof Error ? null : result
+    }
   } catch (e) {
     if (e.status === 409 || e.status === 401) {
       pair()

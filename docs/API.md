@@ -15,7 +15,7 @@ All paths except `/healthz` below start with `/api`. Use JSON and `Authorization
 
 ## Read and respond
 
-A card has `id`, `title`, `url`, `source_domain`, `author`, `image_url`, `published_at`, `reading_minutes`, `word_count` and `tag_status`. A full article adds `excerpt`, `content_html`, `content_text`, tag slugs, the current reaction or null and the user's highlights.
+A card has `id`, `title`, `url`, `source_domain`, `author`, `image_url`, `published_at`, `reading_minutes`, `word_count` and `tag_status`. A full article adds `excerpt`, `content_html`, tag slugs, the current reaction or null and the user's highlights. Plain `content_text` is kept in Postgres for highlight verification and embeddings but omitted from reader JSON to cut payload size roughly in half; responses above 500 bytes are gzip-compressed when the client sends `Accept-Encoding: gzip`.
 
 | Method and path | Request and result |
 | --- | --- |
