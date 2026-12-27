@@ -301,7 +301,12 @@ document.addEventListener('selectionchange', () => {
   )
   if (!selection) return
   const rect = r.getBoundingClientRect()
-  floating.style.top = Math.max(80, Math.min(rect.bottom + 10, innerHeight - 205)) + 'px'
+  // iOS can put its native Copy menu above or below the range.
+  const bounds = panel.getBoundingClientRect()
+  const below = rect.bottom + 86
+  const above = rect.top - 130
+  const y = below + 50 <= bounds.bottom ? below : above
+  floating.style.top = Math.max(bounds.top + 6, Math.min(y, bounds.bottom - 50)) + 'px'
   floating.hidden = false
 })
 floating.onpointerdown = (e) => e.preventDefault()
