@@ -193,3 +193,36 @@ The following read-only latency probes ran separately from the feature evals.
 Two read-only replies lacked an MCP tool call, and one of those also lacked `awake` and `working` callbacks. Both still posted a valid reply. The routine should always POST `{"chat_id":"<chat_id>","message_id":"<message_id>","stage":"awake"}` to `status_url` as its first action, then send `stage:"working"` with `text` before tool work. When asked for a count, it should call `get_status` for that turn even if chat history contains a count. Use the webhook's per-message bearer on all callbacks and MCP requests.
 
 The main measured delay was between webhook acceptance and the routine's first callback. Starting the routine sooner after acceptance and moving registration and tool discovery after the first callback would improve perceived latency. The roughly 850 ms active polling window is a smaller part of the elapsed time.
+
+## Reader chat follow-ups
+
+Railway deployed `9111f28` as `3b61236b-5703-4e30-9303-c80d589e070d`. Production `/healthz` returned `{"ok":true}`.
+
+- `make test` passed 21 Node tests and 36 backend tests. The targeted regressions exercised a Postgres-loaded pgvector value through the authenticated author tool, publisher metadata persisted on an external card without a library insert, a stalled publisher, raw urllib JSON callbacks, validation messages with redacted input, and both sequential and concurrent duplicate replies.
+- From the repository root, `npm ci && npx playwright install webkit`, `node tests/reader-batch-ux.mjs`, and `npm run build` passed. The headless WebKit test checked the exact publisher title, author, site and excerpt on a card whose URL has a different slug.
+- A read-only check before the change returned 45 active articles and zero removals for user 1.
+
+### Follow-up production evals
+
+I reused Eval Test User (ID 2) without reseeding. From `backend/` I ran:
+
+    uv run python -m scripts.reader_evals --cases c --output /tmp/mtis-followups-author.json
+    uv run python -m scripts.chat_latency --text 'Read-only check. Call the scoped MCP get_status tool for this turn and report the exact article_count. Leave my library unchanged.' --output /tmp/mtis-followups-probe.json
+
+Both turns used the production webhook and scoped MCP. Each webhook returned HTTP 200 on its first attempt. Railway logged successful `discover_author_articles` and `display_articles_in_chat` calls for author message `b5099170-5b99-47f9-b3eb-24cd55118138`. It replied to “Do you think I'd like other work from Julia Evans?” with four external cards:
+
+- Server-sent events: a simple way to stream events from a server
+- Hosting my static sites with nginx
+- Monitoring tiny web services
+- Reasons I still love the fish shell
+
+The cards had publisher titles, author, site and excerpts. The four pages supplied no preview image. No library article IDs were assigned to these cards. The before and after collections had the same 20 IDs, `[3, 13, 15, 18, 27, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72]`. Headless WebKit checked the exact four rendered titles and links on that turn. The local screenshot is `/tmp/mtis-followups-author-cards.png`.
+
+The read-only probe `58abc087-cb2a-4344-87d1-45e62bdb1d56` returned the correct count of 20.
+
+| Turn | Sent to received | Sent to awake | Sent to first MCP | Awake to reply | Sent to reply | Sent to client-visible reply |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Author | 1.001 s | 15.121 s | 16.468 s | 18.535 s | 33.656 s | 34.088 s |
+| Read-only | 1.119 s | 18.409 s | 19.584 s | 4.507 s | 22.916 s | 23.827 s |
+
+After both turns, the read-only master MCP checks `get_status(user_id=1)` and `get_user_signals(user_id=1, limit=1)` confirmed 45 active articles and an empty removal list for user 1. No writes were made to that account.
