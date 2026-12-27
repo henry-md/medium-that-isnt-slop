@@ -15,7 +15,7 @@ All paths except `/healthz` below start with `/api`. Use JSON and `Authorization
 
 ## Read and respond
 
-A card has `id`, `title`, `url`, `source_domain`, `author`, `image_url`, `published_at`, `reading_minutes`, `word_count` and `tag_status`. A full article adds `excerpt`, `content_html`, `content_text`, tag slugs, the current reaction or null and the user's highlights.
+A card has `id`, `title`, `url`, `source_domain`, `author`, `image_url`, `published_at`, `reading_minutes`, `word_count` and `tag_status`. A full article adds `excerpt`, `content_html`, `content_text`, tag slugs, display `tag_names`, the current reaction or null and the user's highlights.
 
 | Method and path | Request and result |
 | --- | --- |
@@ -35,7 +35,7 @@ A card has `id`, `title`, `url`, `source_domain`, `author`, `image_url`, `publis
 | Method and path | Request and result |
 | --- | --- |
 | GET `/admin/articles?limit=50&cursor=123` | Returns `items` and `next_cursor`. Omit cursor for the first page. Stop at null. |
-| POST `/admin/articles` | Send `{"url":"https://www.paulgraham.com/greatwork.html"}`. Returns `article_id`, `created`, `title`, `tags` and `word_count`. A duplicate returns its metadata with `created=false`. |
+| POST `/admin/articles` | Send `{"url":"https://www.paulgraham.com/greatwork.html"}`. Returns `article_id`, `created`, `title`, `tags` (slugs), `tag_names` (display labels) and `word_count`. A duplicate returns its metadata with `created=false`. |
 | GET `/admin/stats` | Article count, target, needed count, untagged and review counts, pending backfills, user and tag counts and `last_webhook_delivery` or null. |
 | PUT `/admin/target` | Send `{"target_count":50}`. Returns the nonnegative target and `webhook` as `queued`, `skipped` or `unchanged`. A qualifying raise includes `delivery_id`. Match it against the latest stats entry to check the result. |
 | POST `/admin/tags` | Send `slug`, `name` and `description`. Use lowercase alphanumeric words separated by hyphens. Returns `tag` and `backfill` with `auto_attached` and `queued`. |
