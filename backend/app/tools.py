@@ -158,7 +158,7 @@ def search_articles(
 @tool
 def get_article(article_id: int, include_content: bool = False) -> dict[str, Any]:
     """Read article metadata and tags, optionally including both text and sanitized HTML."""
-    return library.detail(article_id, include_content)
+    return library.detail(article_id, include_content, include_text=include_content)
 
 
 @tool
