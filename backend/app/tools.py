@@ -165,3 +165,37 @@ def get_article(article_id: int, include_content: bool = False) -> dict[str, Any
 def list_articles(cursor: int | None = None, limit: int = 50) -> dict[str, Any]:
     """Page through article metadata newest ID first. Pass next_cursor for the next page."""
     return library.list_articles(cursor, limit)
+
+
+
+@tool
+def rescrape_articles(article_ids: list[int] = [], source_domain: str | None = None) -> list[dict]:
+    """Re-scrape articles from their source URLs with the current cleaner and re-embed when the
+    embedded text changes. Keeps ids, tags and reading history. Pass ids and/or a source domain
+    (at most 100 articles per call)."""
+    ids = list(article_ids)
+    if source_domain:
+        ids += [a["id"] for a in library.ids_for_domain(source_domain)]
+    out = []
+    for i in dict.fromkeys(ids[:100]):
+        try:
+            out.append(library.rescrape(i))
+        except Exception as e:  # report per-article failures
+            out.append({"article_id": i, "error": type(e).__name__})
+    return out
+
+
+@tool
+def delete_articles(article_ids: list[int]) -> list[dict]:
+    """Permanently delete articles (max 50). Tag links, recommendation queue entries, reactions,
+    highlights and view history for them are removed too."""
+    if len(article_ids) > 50:
+        raise ValueError("Delete at most 50 articles per call")
+    return library.delete_articles(article_ids)
+
+
+@tool
+def merge_tags(source_slug: str, target_slug: str, name: str | None = None) -> dict[str, Any]:
+    """Merge a duplicate tag into the canonical one: re-point article tags, liked tags and backfill
+    items, then delete the duplicate. If the target slug does not exist, rename the source instead."""
+    return library.merge_tag(source_slug, target_slug, name)
