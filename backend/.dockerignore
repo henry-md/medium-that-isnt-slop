@@ -1,0 +1,13 @@
+*
+!app/
+!app/*.py
+!migrations/
+!migrations/*.sql
+!scripts/
+!scripts/*.py
+!seed_urls.txt
+!pyproject.toml
+!uv.lock
+!railway.json
+**/__pycache__/
+**/*.pyc
