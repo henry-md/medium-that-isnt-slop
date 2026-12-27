@@ -12,7 +12,7 @@ final class AppUITests: XCTestCase {
             image.lifetime = .keepAlways
             add(image)
         }
-        let heading = app.webViews.staticTexts["Hello, world!"].firstMatch
+        let heading = app.webViews.staticTexts["Not Slop"].firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: 20), "WebView heading did not load")
         XCTAssertTrue(heading.isHittable, "WebView heading is off screen or covered")
     }

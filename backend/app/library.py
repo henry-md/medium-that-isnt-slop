@@ -55,6 +55,7 @@ def assign(c, article_id, slugs, confidence=None):
 
 def set_article_tags(article_id, tags, confidence=None):
     with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock_shared(578788)")
         return assign(c, article_id, tags, confidence)
 
 
@@ -140,6 +141,7 @@ def create_tag(slug, name, description):
 
 def resolve(queue_id, accept):
     with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock_shared(578788)")
         row = require(one(c, "SELECT * FROM tag_backfill_queue WHERE id=%s", (queue_id,)))
         aid, tid = row["article_id"], row["tag_id"]
         c.execute("SELECT id FROM articles WHERE id=%s FOR UPDATE", (aid,))
