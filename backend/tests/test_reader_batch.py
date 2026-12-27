@@ -9,7 +9,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from app import discovery, library, scraper
+from app import discovery, library, previews, scraper
 from app.config import secret
 from app.db import db
 from scripts.mcp_smoke import connect
@@ -109,6 +109,7 @@ def test_chat_real_contract(client, second, monkeypatch, base):
     monkeypatch.setenv("GROKBOT_CHAT_WEBHOOK_URL", "https://example.invalid/hook")
     key = secrets.token_hex(32)
     monkeypatch.setenv("GROKBOT_CHAT_WEBHOOK_SECRET", key)
+    monkeypatch.setattr(previews, "fetch_metadata", lambda url: {})
     arrived = threading.Event()
     captured = {}
 

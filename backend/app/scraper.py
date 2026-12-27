@@ -131,7 +131,7 @@ def public_address(host, port):
     return str(next((ip for ip in ips if ip.version == 4), ips[0]))
 
 
-def download(url):
+def download(url, *, timeout=12, byte_limit=LIMIT, allow_partial=False):
     # Pin each validated address, including redirects, while retaining TLS hostname checks.
     for _ in range(6):
         canonical(url)
@@ -140,7 +140,7 @@ def download(url):
         ip = public_address(host, target.port or (443 if target.scheme == "https" else 80))
         try:
             with (
-                httpx.Client(timeout=12, trust_env=False) as client,
+                httpx.Client(timeout=timeout, trust_env=False) as client,
                 client.stream(
                     "GET",
                     target.copy_with(host=ip),
@@ -157,7 +157,12 @@ def download(url):
                     continue
                 data = bytearray()
                 for chunk in r.iter_bytes(chunk_size=65536):
-                    if len(data) + len(chunk) > LIMIT:
+                    if allow_partial:
+                        data.extend(chunk[: byte_limit - len(data)])
+                        if len(data) == byte_limit:
+                            break
+                        continue
+                    if len(data) + len(chunk) > byte_limit:
                         raise ValueError("Article exceeds 5 MB")
                     data.extend(chunk)
                 if r.status_code >= 400:

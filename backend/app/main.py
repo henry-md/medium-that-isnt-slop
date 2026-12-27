@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager
 
 import anyio
 from fastapi import FastAPI
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -12,7 +14,7 @@ from starlette.datastructures import Headers
 
 from .api import router
 from .auth import trusted
-from .chat import chat_scope, principal
+from .chat import CALLBACK_PATHS, chat_scope, logger, principal, validation_detail
 from .chat import router as chat_router
 from .config import secret
 from .db import database, db
@@ -75,6 +77,15 @@ def health():
 @app.exception_handler(ValueError)
 async def invalid(request, exc):
     return JSONResponse({"detail": str(exc)}, 422)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc):
+    if request.url.path not in CALLBACK_PATHS:
+        return await request_validation_exception_handler(request, exc)
+    detail = validation_detail(exc.errors())
+    logger.warning("Chat callback rejected path=%s status=422 reason=%s", request.url.path, detail)
+    return JSONResponse({"detail": detail}, 422)
 
 
 @app.exception_handler(ForeignKeyViolation)

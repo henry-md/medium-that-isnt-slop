@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from functools import wraps
 from inspect import iscoroutinefunction
 from typing import Any
@@ -66,6 +67,10 @@ def tool(fn):
             result = await fn(*args, **kwargs)
         else:
             result = await asyncio.to_thread(fn, *args, **kwargs)
+        if grant and fn.__name__ in {"discover_author_articles", "display_articles_in_chat"}:
+            logging.getLogger("uvicorn.error").info(
+                "Chat tool completed name=%s message_id=%s", fn.__name__, grant["message_id"]
+            )
         return jsonable_encoder(result)
 
     return mcp.tool()(execute)
@@ -237,8 +242,9 @@ def remove_articles(
 def display_articles_in_chat(
     article_ids: list[int] | None = None, urls: list[str] | None = None, note: str | None = None
 ) -> dict[str, Any]:
-    """Attach tappable cards to this turn from collection IDs or public URLs. Creates no library
-    entries. For author questions, use this without calling add_article or push_recommendations."""
+    """Attach tappable cards from collection IDs or public URLs. External pages supply publisher
+    preview metadata. Creates no library entries. For author questions, discover candidates
+    first, then use this without calling add_article or push_recommendations."""
     grant = chat.chat_scope.get()
     if not grant:
         raise ValueError("Use the bearer for the current chat turn")

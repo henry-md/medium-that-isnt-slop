@@ -1,17 +1,19 @@
 import json
+import logging
 import os
 import secrets
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import anyio
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
-from . import webhooks
+from . import previews, webhooks
 from .auth import User, digest
 from .config import BASE
 from .db import all_rows, db, one
@@ -19,6 +21,8 @@ from .library import CARD, require
 from .scraper import canonical, identity_urls
 
 router = APIRouter(prefix="/api/chat")
+logger = logging.getLogger(__name__)
+CALLBACK_PATHS = {"/api/chat/status", "/api/chat/reply"}
 chat_scope = ContextVar("chat_scope", default=None)
 PUBLIC_COLUMNS = """m.id message_id,m.chat_id,m.text,m.reply,m.cards,m.created_at,m.received_at,
 m.awake_at,m.first_mcp_at,m.replied_at,m.reply_visible_at,m.delivery_attempts,m.delivery_error,
@@ -65,16 +69,81 @@ class Reference(BaseModel):
     message_id: UUID
 
 
-class Progress(Reference):
-    stage: str
+def callback_id(value):
+    if isinstance(value, UUID):
+        return value
+    if isinstance(value, str):
+        value = value.strip()
+        if not (value.isascii() and value.isdecimal()):
+            return UUID(value)
+        if len(value) > 39:
+            raise ValueError("ID is outside the UUID range")
+        value = int(value)
+    if type(value) is int:
+        return UUID(int=value)
+    raise ValueError("Use a UUID or a decimal integer")
+
+
+def normalized_stage(value):
+    return value.strip().casefold() if isinstance(value, str) else value
+
+
+CallbackID = Annotated[UUID, BeforeValidator(callback_id)]
+ArticleID = Annotated[int, Field(gt=0, le=2**63 - 1)]
+
+
+class CallbackReference(BaseModel):
+    chat_id: CallbackID
+    message_id: CallbackID
+
+
+class Progress(CallbackReference):
+    stage: Annotated[Literal["awake", "working"], BeforeValidator(normalized_stage)]
     text: str | None = Field(default=None, max_length=2000)
     reply: str | None = Field(default=None, max_length=2000)
+    message: str | None = Field(default=None, max_length=2000)
 
 
-class Reply(Reference):
+class Reply(CallbackReference):
     reply: str | None = Field(default=None, max_length=32000)
     text: str | None = Field(default=None, max_length=32000)
-    displayed_article_ids: list[int] = Field(default_factory=list, max_length=30)
+    message: str | None = Field(default=None, max_length=32000)
+    displayed_article_ids: list[ArticleID] = Field(default_factory=list, max_length=30)
+
+
+def callback_text(authorization, *values):
+    return next(
+        (
+            value.strip().replace(authorization[7:], "[redacted]")
+            for value in values
+            if value and value.strip()
+        ),
+        "",
+    )
+
+
+def validation_detail(errors):
+    """Return fixed descriptions without echoing body values or validation context."""
+    fields = {
+        "chat_id": "Supply chat_id as a UUID or decimal UUID integer.",
+        "message_id": "Supply message_id as a UUID or decimal UUID integer.",
+        "stage": "Send stage as awake or working.",
+        "displayed_article_ids": "Send up to 30 positive article IDs.",
+    }
+    detail = []
+    for error in errors:
+        kind = error["type"]
+        location = error["loc"]
+        field = location[1] if len(location) > 1 and location[0] == "body" else None
+        if kind == "json_invalid":
+            reason = "Send valid JSON with Content-Type application/json."
+        elif field in ("text", "reply", "message"):
+            reason = f"{field} must be a string within the callback's length limit."
+        else:
+            reason = fields.get(field, "Send a JSON object with chat_id and message_id.")
+        if reason not in detail:
+            detail.append(reason)
+    return " ".join(detail)
 
 
 def accept_message(uid, body):
@@ -295,8 +364,6 @@ def lock_message(c, scope):
 @router.post("/status")
 def status(body: Progress, authorization: str | None = Header(default=None)):
     scope = authorized(authorization, body)
-    if body.stage not in ("awake", "working"):
-        raise ValueError("Use awake or working")
     with db() as c:
         row = lock_message(c, scope)
         if row["replied_at"]:
@@ -310,9 +377,9 @@ def status(body: Progress, authorization: str | None = Header(default=None)):
             (row["id"],),
         )
         if body.stage == "working":
-            progress = (body.text or body.reply or "").replace(
-                authorization[7:], "[redacted]"
-            ).strip() or "Working…"
+            progress = (
+                callback_text(authorization, body.text, body.reply, body.message) or "Working…"
+            )
             if not last or last["text"] != progress:
                 c.execute(
                     "INSERT INTO chat_progress(message_id,text) VALUES (%s,%s)",
@@ -328,7 +395,7 @@ def card_rows(c, ids, urls, *, available=None):
     if ids:
         found = all_rows(
             c,
-            f"""SELECT {CARD} FROM articles a WHERE a.id=ANY(%s)
+            f"""SELECT {CARD},a.excerpt FROM articles a WHERE a.id=ANY(%s)
                      AND EXISTS(SELECT 1 FROM user_articles ua WHERE ua.article_id=a.id
                        AND ua.user_id=%s AND ua.removed_at IS NULL)""",
             (ids, available),
@@ -339,18 +406,12 @@ def card_rows(c, ids, urls, *, available=None):
         keys = identity_urls(url)
         row = one(
             c,
-            f"""SELECT {CARD} FROM articles a WHERE a.url=ANY(%s)
+            f"""SELECT {CARD},a.excerpt FROM articles a WHERE a.url=ANY(%s)
                     OR id IN (SELECT article_id FROM article_url_aliases WHERE url=ANY(%s))
                     ORDER BY id LIMIT 1""",
             (keys, keys),
         )
-        from urllib.parse import urlsplit
-
-        safe = canonical(url)
-        cards.append(
-            row
-            or {"id": None, "url": safe, "title": safe, "source_domain": urlsplit(safe).hostname}
-        )
+        cards.append(row or previews.base_card(canonical(url)))
     return cards
 
 
@@ -358,7 +419,11 @@ def merged_cards(old, added):
     from fastapi.encoders import jsonable_encoder
 
     cards = {a["url"]: a for a in old}
-    cards.update({a["url"]: a for a in jsonable_encoder(added)})
+    for card in jsonable_encoder(added):
+        previous = cards.get(card["url"])
+        if previous and previous.get("title") and not card.get("title"):
+            card = {**previous, **({"note": card["note"]} if card.get("note") else {})}
+        cards[card["url"]] = card
     return list(cards.values())[:30]
 
 
@@ -368,10 +433,22 @@ def attach_cards(scope, ids, urls, note):
     if len(ids) + len(urls) > 30 or (note and len(note) > 2000):
         raise ValueError("Send up to 30 cards and a note of at most 2,000 characters")
     with db() as c:
-        row = lock_message(c, scope)
+        row = require(
+            one(c, "SELECT cards,replied_at FROM chat_messages WHERE id=%s", (scope["message_id"],))
+        )
         if row["replied_at"]:
             return {"cards": row["cards"]}
-        added = card_rows(c, ids, urls, available=scope["user_id"])
+        added = merged_cards([], card_rows(c, ids, urls, available=scope["user_id"]))
+        old_cards = {a["url"]: a for a in row["cards"]}
+    for card in added:
+        cached = old_cards.get(card["url"])
+        if not card.get("title") and cached and cached.get("title") not in (None, card["url"]):
+            card.update(cached)
+    previews.enrich(added)
+    with db() as c:
+        row = lock_message(c, scope)
+        # A reply may arrive while publisher requests are in flight. Finish the
+        # already-started attachment on the same turn without touching its reply.
         cards = merged_cards(
             row["cards"], [{**a, **({"note": note} if note else {})} for a in added]
         )
@@ -382,21 +459,26 @@ def attach_cards(scope, ids, urls, note):
 @router.post("/reply")
 def reply(body: Reply, authorization: str | None = Header(default=None)):
     scope = authorized(authorization, body)
-    text = (body.reply or body.text or "").replace(authorization[7:], "[redacted]").strip()
-    if not text:
-        raise ValueError("Include reply or text")
     with db() as c:
         row = lock_message(c, scope)
-        if not row["replied_at"]:
-            cards = merged_cards(
-                row["cards"],
-                card_rows(c, body.displayed_article_ids, [], available=scope["user_id"]),
+        if row["replied_at"]:
+            return {"stage": "replied", "already_replied": True}
+        text = callback_text(authorization, body.reply, body.text, body.message)
+        if not text:
+            detail = "Include non-blank reply, text, or message."
+            logger.warning(
+                "Chat callback rejected path=/api/chat/reply status=422 reason=%s", detail
             )
-            c.execute(
-                "UPDATE chat_messages SET reply=%s,replied_at=now(),cards=%s WHERE id=%s",
-                (text, Jsonb(cards), row["id"]),
-            )
-        return {"stage": "replied"}
+            raise HTTPException(422, detail)
+        cards = merged_cards(
+            row["cards"],
+            card_rows(c, body.displayed_article_ids, [], available=scope["user_id"]),
+        )
+        c.execute(
+            "UPDATE chat_messages SET reply=%s,replied_at=now(),cards=%s WHERE id=%s",
+            (text, Jsonb(cards), row["id"]),
+        )
+        return {"stage": "replied", "already_replied": False}
 
 
 @router.post("/visible")

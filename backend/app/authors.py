@@ -1,6 +1,9 @@
 from urllib.parse import urljoin, urlsplit
 
 from lxml import etree, html
+from numpy import asarray
+from numpy.linalg import norm
+from pgvector import Vector
 
 from . import medium
 from .collections import TASTE
@@ -93,13 +96,17 @@ def discover(uid, author, url, limit):
             )
         }
         center = one(c, f"WITH {TASTE} SELECT center FROM taste", args)["center"]
+    if isinstance(center, Vector):
+        center = center.to_numpy()
+    if center is not None:
+        center = asarray(center)
+        magnitude = float(norm(center))
+        center = center / magnitude if magnitude else None
     candidates = {canonical(row["url"]): row for row in known}
     try:
         public = public_candidates(author, url)
     except (ValueError, etree.XMLSyntaxError):
         public = []
-    from numpy.linalg import norm
-
     for link, title, excerpt in public:
         try:
             key = canonical(link)
@@ -107,11 +114,7 @@ def discover(uid, author, url, limit):
             continue
         if key in candidates or key in excluded or key in args["urls"]:
             continue
-        vec = embed(f"{title}\n{excerpt}") if center is not None else None
-        similarity = (
-            float(vec @ center / (norm(vec) * norm(center)))
-            if vec is not None and norm(center)
-            else 0
-        )
+        # embed() already returns unit vectors.
+        similarity = float(embed(f"{title}\n{excerpt}") @ center) if center is not None else 0.0
         candidates[key] = dict(url=key, title=title, author=author, similarity=similarity)
     return sorted(candidates.values(), key=lambda row: (-row["similarity"], row["url"]))[:limit]
