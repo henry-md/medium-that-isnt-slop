@@ -1,0 +1,301 @@
+import json
+import os
+import secrets
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+import anyio
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field
+
+from . import webhooks
+from .auth import User, digest
+from .config import BASE
+from .db import all_rows, db, one
+from .library import CARD, require
+from .scraper import canonical, identity_urls
+
+router = APIRouter(prefix="/api/chat")
+chat_scope = ContextVar("chat_scope", default=None)
+PUBLIC_COLUMNS = """m.id message_id,m.chat_id,m.text,m.reply,m.cards,m.created_at,m.received_at,
+m.awake_at,m.first_mcp_at,m.replied_at,m.reply_visible_at,m.delivery_attempts,m.delivery_error,
+m.superseded_at,m.token_expires_at"""
+
+
+def principal(auth):
+    if not auth or not auth.startswith("Bearer "):
+        return None
+    with db() as c:
+        return one(c, """SELECT t.user_id,m.chat_id,m.id message_id FROM chat_messages m
+                     JOIN chat_threads t ON t.id=m.chat_id WHERE m.token_hash=%s
+                     AND m.token_expires_at>now() AND m.superseded_at IS NULL""", (digest(auth[7:]),))
+
+
+def authorized(auth, body):
+    scope = principal(auth)
+    if (not scope or scope["message_id"] != body.message_id or scope["chat_id"] != body.chat_id):
+        raise HTTPException(401, "Invalid chat credentials", headers={"WWW-Authenticate": "Bearer"})
+    return scope
+
+
+def record_mcp(scope):
+    with db() as c:
+        c.execute("""UPDATE chat_messages SET first_mcp_at=now()
+                     WHERE id=%s AND first_mcp_at IS NULL""", (scope["message_id"],))
+
+
+class Message(BaseModel):
+    text: str = Field(min_length=1, max_length=12000)
+    request_id: UUID | None = None
+    retry_message_id: UUID | None = None
+
+
+class Reference(BaseModel):
+    chat_id: UUID
+    message_id: UUID
+
+
+class Progress(Reference):
+    stage: str
+    text: str | None = Field(default=None, max_length=2000)
+
+
+class Reply(Reference):
+    reply: str | None = Field(default=None, max_length=32000)
+    text: str | None = Field(default=None, max_length=32000)
+    displayed_article_ids: list[int] = Field(default_factory=list, max_length=30)
+
+
+def accept_message(uid, body):
+    text = body.text.strip()
+    if not text:
+        raise ValueError("Enter a message")
+    token = secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute("INSERT INTO chat_threads(id,user_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                  (uuid4(), uid))
+        thread = one(c, "SELECT id FROM chat_threads WHERE user_id=%s FOR UPDATE", (uid,))["id"]
+        if body.request_id:
+            existing = one(c, """SELECT chat_id,id message_id FROM chat_messages
+                                  WHERE chat_id=%s AND request_id=%s""", (thread, body.request_id))
+            if existing:
+                return {**existing, "stage": "sent"}, None
+        if body.retry_message_id:
+            old = require(one(c, """SELECT text,replied_at,superseded_at FROM chat_messages
+                                    WHERE id=%s AND chat_id=%s FOR UPDATE""",
+                              (body.retry_message_id, thread)))
+            if old["replied_at"] or old["superseded_at"]:
+                raise HTTPException(409, "This message has already been answered or retried")
+            c.execute("UPDATE chat_messages SET superseded_at=now() WHERE id=%s", (body.retry_message_id,))
+            text = old["text"]
+        row = one(c, """INSERT INTO chat_messages(id,chat_id,delivery_id,text,token_hash,token_expires_at,request_id)
+                  VALUES (%s,%s,%s,%s,%s,now()+interval '10 minutes',%s)
+                  RETURNING id message_id,chat_id,created_at,delivery_id""",
+                  (uuid4(), thread, uuid4(), text, digest(token), body.request_id))
+        history = all_rows(c, """SELECT text,reply,cards FROM chat_messages
+                      WHERE chat_id=%s AND id<>%s AND superseded_at IS NULL
+                      ORDER BY created_at DESC,id DESC LIMIT 10""", (thread, row["message_id"]))
+    turns = []
+    for entry in reversed(history):
+        turns.append({"role": "user", "text": entry["text"], "article_ids": []})
+        if entry["reply"]:
+            turns.append({"role": "assistant", "text": entry["reply"],
+                          "article_ids": [a["id"] for a in entry["cards"] if a.get("id") is not None]})
+    payload = {
+        "event": "chat_message", "delivery_id": str(row["delivery_id"]),
+        "sent_at": row["created_at"].isoformat(), "chat_id": str(thread),
+        "message_id": str(row["message_id"]), "user_id": uid, "message": text,
+        "history": turns[-10:], "mcp_url": BASE + "/mcp", "mcp_token": token,
+        "reply_url": BASE + "/api/chat/reply", "status_url": BASE + "/api/chat/status",
+        "app": "medium-that-isnt-slop",
+    }
+    return {"chat_id": thread, "message_id": row["message_id"], "stage": "sent"}, payload
+
+
+def save_delivery(message_id, attempt, status, error, *, ok=False, final=False):
+    with db() as c:
+        c.execute("""UPDATE chat_messages SET delivery_attempts=delivery_attempts || %s,
+                     received_at=CASE WHEN %s THEN coalesce(received_at,now()) ELSE received_at END,
+                     delivery_error=CASE WHEN %s THEN %s ELSE delivery_error END WHERE id=%s""",
+                  (Jsonb([{"attempt": attempt, "http_status": status, "error": error,
+                           "at": datetime.now(UTC).isoformat()}]), ok, final, error, message_id))
+
+
+async def deliver(payload):
+    url = os.getenv("GROKBOT_CHAT_WEBHOOK_URL", "").strip()
+    key = os.getenv("GROKBOT_CHAT_WEBHOOK_SECRET", "").strip()
+    aid = payload["message_id"]
+    if not url or not key:
+        await anyio.to_thread.run_sync(
+            lambda: save_delivery(aid, 0, None, "Chat webhook is not configured", final=True)
+        )
+        return
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+        for attempt in range(webhooks.MAX_ATTEMPTS):
+            if attempt:
+                await anyio.sleep(2 ** (attempt - 1))
+            try:
+                res = await client.post(url, content=body, headers=webhooks.signed_headers(payload, body, key))
+                code, ok = res.status_code, res.is_success
+                error = None if ok else "Webhook returned HTTP " + str(code)
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                code, ok, error = None, False, type(exc).__name__
+            await anyio.to_thread.run_sync(lambda: save_delivery(
+                aid, attempt + 1, code, error, ok=ok, final=attempt == webhooks.MAX_ATTEMPTS - 1,
+            ))
+            if ok:
+                return
+
+
+@router.post("/messages", status_code=202)
+def send_message(body: Message, u: User, background: BackgroundTasks):
+    result, payload = accept_message(u["id"], body)
+    if payload:
+        background.add_task(deliver, payload)
+    return result
+
+
+def stage(row, progress, now):
+    if row["replied_at"]:
+        return "replied", None
+    if row["superseded_at"]:
+        return "error", "Retried"
+    if not row["awake_at"] and row["delivery_error"]:
+        return "error", row["delivery_error"]
+    if now >= row["token_expires_at"]:
+        return "error", "The agent did not reply in time"
+    if not row["awake_at"] and (now - row["created_at"]).total_seconds() >= 60:
+        return "error", "The agent has not started"
+    if progress:
+        return "working", None
+    if row["awake_at"]:
+        return "awake", None
+    if row["received_at"]:
+        return "received", None
+    return "sent", None
+
+
+@router.get("/messages")
+def messages(u: User, message_id: UUID | None = None, before: UUID | None = None):
+    with db() as c:
+        rows = all_rows(c, f"""SELECT {PUBLIC_COLUMNS} FROM chat_messages m
+                 JOIN chat_threads t ON t.id=m.chat_id WHERE t.user_id=%s
+                 AND (%s::uuid IS NULL OR m.id=%s)
+                 AND (%s::uuid IS NULL OR (m.created_at,m.id)<(
+                   SELECT created_at,id FROM chat_messages WHERE id=%s AND chat_id=t.id))
+                 ORDER BY m.created_at DESC,m.id DESC LIMIT 51""",
+                 (u["id"], message_id, message_id, before, before))
+        if message_id and not rows:
+            raise HTTPException(404, "Message not found")
+        more = len(rows) > 50
+        rows = rows[:50]
+        events = {}
+        for item in all_rows(c, """SELECT message_id,text,created_at FROM chat_progress
+                         WHERE message_id=ANY(%s) ORDER BY id""", ([r["message_id"] for r in rows],)):
+            events.setdefault(item.pop("message_id"), []).append(item)
+    now = datetime.now(UTC)
+    for row in rows:
+        progress = events.get(row["message_id"], [])
+        row["stage"], row["error"] = stage(row, progress, now)
+        row["working_events"] = progress
+    return {"messages": list(reversed(rows)), "next_before": rows[-1]["message_id"] if more else None}
+
+
+def lock_message(c, scope):
+    row = one(c, """SELECT * FROM chat_messages WHERE id=%s AND chat_id=%s
+                    AND superseded_at IS NULL AND token_expires_at>now() FOR UPDATE""",
+              (scope["message_id"], scope["chat_id"]))
+    if row is None:
+        raise HTTPException(401, "Invalid chat credentials")
+    return row
+
+
+@router.post("/status")
+def status(body: Progress, authorization: str | None = Header(default=None)):
+    scope = authorized(authorization, body)
+    if body.stage not in ("awake", "working"):
+        raise ValueError("Use awake or working")
+    with db() as c:
+        row = lock_message(c, scope)
+        if row["replied_at"]:
+            return {"stage": "replied"}
+        c.execute("UPDATE chat_messages SET awake_at=coalesce(awake_at,now()) WHERE id=%s", (row["id"],))
+        last = one(c, """SELECT text FROM chat_progress WHERE message_id=%s ORDER BY id DESC LIMIT 1""",
+                   (row["id"],))
+        if body.stage == "working":
+            progress = (body.text or "").strip() or "Working…"
+            if not last or last["text"] != progress:
+                c.execute("INSERT INTO chat_progress(message_id,text) VALUES (%s,%s)", (row["id"], progress))
+        return {"stage": "working" if last or body.stage == "working" else "awake"}
+
+
+def card_rows(c, ids, urls, *, available=None):
+    # IDs must be from the caller's active collection or already on this turn.
+    # An explicit public URL is enough to create a preview, even without a matching row.
+    cards = []
+    if ids:
+        found = all_rows(c, f"""SELECT {CARD} FROM articles a WHERE a.id=ANY(%s)
+                     AND EXISTS(SELECT 1 FROM user_articles ua WHERE ua.article_id=a.id
+                       AND ua.user_id=%s AND ua.removed_at IS NULL)""", (ids, available))
+        by_id = {a["id"]: a for a in found}
+        cards.extend(by_id[i] for i in ids if i in by_id)
+    for url in urls:
+        keys = identity_urls(url)
+        row = one(c, f"""SELECT {CARD} FROM articles a WHERE a.url=ANY(%s)
+                    OR id IN (SELECT article_id FROM article_url_aliases WHERE url=ANY(%s))
+                    ORDER BY id LIMIT 1""", (keys, keys))
+        from urllib.parse import urlsplit
+        safe = canonical(url)
+        cards.append(row or {"id": None, "url": safe, "title": safe, "source_domain": urlsplit(safe).hostname})
+    return cards
+
+
+def merged_cards(old, added):
+    from fastapi.encoders import jsonable_encoder
+    cards = {a["url"]: a for a in old}
+    cards.update({a["url"]: a for a in jsonable_encoder(added)})
+    return list(cards.values())[:30]
+
+
+def attach_cards(scope, ids, urls, note):
+    if not ids and not urls:
+        raise ValueError("Send at least one article ID or URL")
+    if len(ids) + len(urls) > 30 or (note and len(note) > 2000):
+        raise ValueError("Send up to 30 cards and a note of at most 2,000 characters")
+    with db() as c:
+        row = lock_message(c, scope)
+        if row["replied_at"]:
+            return {"cards": row["cards"]}
+        added = card_rows(c, ids, urls, available=scope["user_id"])
+        cards = merged_cards(row["cards"], [{**a, **({"note": note} if note else {})} for a in added])
+        c.execute("UPDATE chat_messages SET cards=%s WHERE id=%s", (Jsonb(cards), row["id"]))
+        return {"cards": cards}
+
+
+@router.post("/reply")
+def reply(body: Reply, authorization: str | None = Header(default=None)):
+    scope = authorized(authorization, body)
+    text = (body.reply or body.text or "").strip()
+    if not text:
+        raise ValueError("Include reply or text")
+    with db() as c:
+        row = lock_message(c, scope)
+        if not row["replied_at"]:
+            cards = merged_cards(row["cards"], card_rows(c, body.displayed_article_ids, [],
+                                                         available=scope["user_id"]))
+            c.execute("UPDATE chat_messages SET reply=%s,replied_at=now(),cards=%s WHERE id=%s",
+                      (text, Jsonb(cards), row["id"]))
+        return {"stage": "replied"}
+
+
+@router.post("/visible")
+def visible(body: Reference, u: User):
+    with db() as c:
+        return require(one(c, """UPDATE chat_messages m SET reply_visible_at=coalesce(reply_visible_at,now())
+                    FROM chat_threads t WHERE t.id=m.chat_id AND t.user_id=%s AND m.chat_id=%s
+                    AND m.id=%s AND m.replied_at IS NOT NULL RETURNING reply_visible_at""",
+                    (u["id"], body.chat_id, body.message_id)))

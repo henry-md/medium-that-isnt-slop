@@ -1,5 +1,6 @@
 import asyncio
 from functools import wraps
+from inspect import iscoroutinefunction
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -8,8 +9,9 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field
 
-from . import discovery, library
+from . import chat, collections, discovery, library
 from .config import BASE
+from .db import db
 
 mcp = FastMCP(
     "Not Slop",
@@ -23,18 +25,46 @@ mcp = FastMCP(
 )
 
 
+SCOPED_TOOLS = {
+    "get_status", "get_user_signals", "list_tags", "add_article", "add_articles_bulk",
+    "set_user_liked_tags", "push_recommendations", "search_articles", "get_article",
+    "list_articles", "remove_articles", "display_articles_in_chat", "discover_author_articles",
+}
+
+
+def selected_user(uid=None):
+    if grant := chat.chat_scope.get():
+        if uid is not None and uid != grant["user_id"]:
+            raise ValueError("Chat credentials are restricted to their own user")
+        return grant["user_id"]
+    if uid is not None:
+        return uid
+    with db() as c:
+        return collections.primary_user(c)
+
+
 def tool(fn):
     @wraps(fn)
     async def execute(*args, **kwargs):
-        return jsonable_encoder(await asyncio.to_thread(fn, *args, **kwargs))
+        if grant := chat.chat_scope.get():
+            await asyncio.to_thread(chat.record_mcp, grant)
+            if fn.__name__ not in SCOPED_TOOLS:
+                raise ValueError("This tool requires the master bearer")
+            for key in ("user_id", "exclude_viewed_by_user_id"):
+                selected_user(kwargs.get(key))
+        if iscoroutinefunction(fn):
+            result = await fn(*args, **kwargs)
+        else:
+            result = await asyncio.to_thread(fn, *args, **kwargs)
+        return jsonable_encoder(result)
 
     return mcp.tool()(execute)
 
 
 @tool
-def get_status() -> dict[str, Any]:
-    """Count articles, outstanding reviews, users, tags and progress toward the target."""
-    return discovery.status()
+def get_status(user_id: int | None = None) -> dict[str, Any]:
+    """Count active articles and progress toward this user's target."""
+    return discovery.status(uid=selected_user(user_id), scoped=chat.chat_scope.get() is not None)
 
 
 @tool
@@ -44,15 +74,15 @@ def list_users_preferences() -> list[dict]:
 
 
 @tool
-def get_user_signals(user_id: int, limit: int = 50) -> dict[str, Any]:
-    """Read a user's reactions, highlights, recent views, tag weights and remaining queue."""
-    return discovery.signals(user_id, limit)
+def get_user_signals(user_id: int | None = None, limit: int = 50) -> dict[str, Any]:
+    """Read reactions with comments, highlights, views, interests, and removals. Never re-add a removed article."""
+    return discovery.signals(library.require(selected_user(user_id)), limit)
 
 
 @tool
 def list_tags() -> list[dict]:
     """List canonical tag slugs, names, descriptions and article counts."""
-    return library.list_tags()
+    return library.list_tags(selected_user() if chat.chat_scope.get() else None)
 
 
 @tool
@@ -72,8 +102,11 @@ def add_article(
     published_at: str | None = None,
     excerpt: str | None = None,
     tags: list[str] | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
-    """Deduplicate a URL, scrape missing content, sanitize, embed and tag. Supply a title with custom text."""
+    """Add an article to this user's library. Known URLs are linked without scraping again.
+    Removed URLs return skipped=removed_by_user. For author questions use discover_author_articles
+    and display_articles_in_chat without adding anything."""
     return library.add_article(
         url,
         title=title,
@@ -84,20 +117,22 @@ def add_article(
         published_at=published_at,
         excerpt=excerpt,
         tags=tags,
+        uid=selected_user(user_id),
     )
 
 
-@mcp.tool()
-async def add_articles_bulk(urls: list[str]) -> list[dict]:
-    """Import up to 50 URLs in input order with at most four simultaneous scrapes per batch."""
+@tool
+async def add_articles_bulk(urls: list[str], user_id: int | None = None) -> list[dict]:
+    """Add up to 50 URLs to this user's library. Check added_to_collection and skipped before counting new entries."""
     if len(urls) > 50:
         raise ValueError("Batch limit is 50")
+    uid = await asyncio.to_thread(selected_user, user_id)
     gate = asyncio.Semaphore(4)
 
     async def add(url):
         async with gate:
             try:
-                return await asyncio.to_thread(library.add_article, url)
+                return await asyncio.to_thread(library.add_article, url, uid=uid)
             except Exception as e:
                 return {"url": url, "error": type(e).__name__}
 
@@ -131,9 +166,9 @@ class Interest(BaseModel):
 
 
 @tool
-def set_user_liked_tags(user_id: int, tags: list[Interest]) -> dict[str, Any]:
+def set_user_liked_tags(tags: list[Interest], user_id: int | None = None) -> dict[str, Any]:
     """Replace this user's weighted interests and the reasons shown in Profile."""
-    return discovery.set_liked(user_id, tags)
+    return discovery.set_liked(library.require(selected_user(user_id)), tags)
 
 
 class Pick(BaseModel):
@@ -142,29 +177,61 @@ class Pick(BaseModel):
 
 
 @tool
-def push_recommendations(user_id: int, items: list[Pick], replace: bool = True) -> dict[str, Any]:
-    """Queue articles in order. Set replace to false to append to pending picks."""
-    return discovery.push(user_id, items, replace)
+def push_recommendations(items: list[Pick], user_id: int | None = None, replace: bool = True) -> dict[str, Any]:
+    """Queue active articles in order, skipping removed and missing items. Set replace=false to append."""
+    return discovery.push(library.require(selected_user(user_id)), items, replace)
 
 
 @tool
 def search_articles(
-    query: str, limit: int = 10, exclude_viewed_by_user_id: int | None = None
+    query: str = "", limit: int = 10, exclude_viewed_by_user_id: int | None = None,
+    user_id: int | None = None, author: str | None = None,
 ) -> list[dict]:
-    """Search by meaning with optional exclusion of a user's viewed articles."""
-    return library.search(query, limit, exclude_viewed_by_user_id)
+    """Search the active library by meaning, optionally filtering by exact author.
+    Use discover_author_articles for public work outside the library."""
+    uid = selected_user(user_id if user_id is not None else exclude_viewed_by_user_id)
+    return library.search(query, limit, exclude_viewed_by_user_id, uid=uid, author=author)
 
 
 @tool
 def get_article(article_id: int, include_content: bool = False) -> dict[str, Any]:
     """Read article metadata and tags, optionally including both text and sanitized HTML."""
-    return library.detail(article_id, include_content, include_text=include_content)
+    uid = selected_user() if chat.chat_scope.get() else None
+    return library.detail(article_id, include_content, uid=uid, include_text=include_content)
 
 
 @tool
-def list_articles(cursor: int | None = None, limit: int = 50) -> dict[str, Any]:
+def list_articles(cursor: int | None = None, limit: int = 50, user_id: int | None = None) -> dict[str, Any]:
     """Page through article metadata newest ID first. Pass next_cursor for the next page."""
-    return library.list_articles(cursor, limit)
+    return library.list_articles(cursor, limit, selected_user(user_id), include_tags=True)
+
+
+@tool
+def remove_articles(article_ids: list[int], user_id: int | None = None, reason: str | None = None) -> dict[str, Any]:
+    """Soft-remove articles from this library. To keep only likes, page through list_articles
+    and preserve IDs from get_user_signals.likes. Check article_count before and after adding
+    toward a requested target. Removed articles cannot be re-added."""
+    return collections.remove(library.require(selected_user(user_id)), article_ids, reason)
+
+
+@tool
+def display_articles_in_chat(article_ids: list[int] | None = None, urls: list[str] | None = None,
+                             note: str | None = None) -> dict[str, Any]:
+    """Attach tappable cards to this turn from collection IDs or public URLs. Creates no library
+    entries. For author questions, use this without calling add_article or push_recommendations."""
+    grant = chat.chat_scope.get()
+    if not grant:
+        raise ValueError("Use the bearer for the current chat turn")
+    return chat.attach_cards(grant, article_ids or [], urls or [], note)
+
+
+@tool
+def discover_author_articles(author: str | None = None, url: str | None = None,
+                             limit: int = 10, user_id: int | None = None) -> list[dict]:
+    """Find other work by an author or public article/profile URL, ranked by this user's interests.
+    Saves nothing. Send the best candidate URLs to display_articles_in_chat and explain the fit."""
+    from .authors import discover
+    return discover(library.require(selected_user(user_id)), author, url, limit)
 
 
 
@@ -199,3 +266,23 @@ def merge_tags(source_slug: str, target_slug: str, name: str | None = None) -> d
     """Merge a duplicate tag into the canonical one: re-point article tags, liked tags and backfill
     items, then delete the duplicate. If the target slug does not exist, rename the source instead."""
     return library.merge_tag(source_slug, target_slug, name)
+
+
+@tool
+def backfill_medium_previews(after_id: int = 0, limit: int = 10) -> dict[str, Any]:
+    """Master-only. Inspect Medium links and Medium-style post URLs and trim confirmed
+    member stories to the public preview. Keeps article IDs and all user rows."""
+    from .db import all_rows
+    if not 1 <= limit <= 20:
+        raise ValueError("Limit must be between 1 and 20")
+    with db() as c:
+        rows = all_rows(c, """SELECT id FROM articles WHERE id>%s
+            AND (source_domain='medium.com' OR source_domain LIKE '%%.medium.com'
+                 OR url ~ '-[a-f0-9]{12}([/?]|$)') ORDER BY id LIMIT %s""", (after_id, limit))
+    results = []
+    for row in rows:
+        try:
+            results.append(library.rescrape(row["id"], preview_only=True))
+        except Exception as exc:
+            results.append({"article_id": row["id"], "error": type(exc).__name__})
+    return {"items": results, "last_id": rows[-1]["id"] if len(rows) == limit else None}

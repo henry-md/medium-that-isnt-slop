@@ -90,8 +90,8 @@ def liked(u: User):
 
 
 @router.get("/next")
-def next_article(u: User, after_article_id: int | None = None):
-    rows = discovery.upcoming(u["id"], after=after_article_id, consume=True, cards=False)
+def next_article(u: User, after_article_id: int | None = None, peek: bool = False):
+    rows = discovery.upcoming(u["id"], after=after_article_id, consume=not peek, cards=False)
     return (
         (library.detail(rows[0]["id"], True, u["id"]) | {"reason": rows[0]["reason"]})
         if rows
@@ -188,6 +188,8 @@ def view(article_id: int, body: View, u: User):
             return one(c, """UPDATE views SET max_scroll_pct=greatest(max_scroll_pct,%s)
                    WHERE user_id=%s AND article_id=%s RETURNING view_count,max_scroll_pct""",
                        (body.scroll_pct, u["id"], article_id))
+        c.execute("""UPDATE recommendations SET consumed_at=now()
+                     WHERE user_id=%s AND article_id=%s AND consumed_at IS NULL""", (u["id"], article_id))
         return one(
             c,
             """INSERT INTO views(user_id,article_id,max_scroll_pct) VALUES (%s,%s,%s)

@@ -11,9 +11,11 @@ from psycopg.errors import ForeignKeyViolation
 from starlette.datastructures import Headers
 
 from .api import router
+from .chat import chat_scope, principal, router as chat_router
 from .auth import trusted
 from .config import secret
 from .db import database, db
+from .eval_support import router as eval_router
 from .tools import mcp
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -58,6 +60,8 @@ app.add_middleware(
 # Outermost: compress article JSON (~20KB → ~0.6KB) for mobile networks.
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.include_router(router)
+app.include_router(chat_router)
+app.include_router(eval_router)
 
 
 @app.get("/healthz")
@@ -79,12 +83,20 @@ async def missing(request, exc):
 
 
 async def protected(scope, receive, send):
-    if not trusted(Headers(scope=scope).get("authorization")):
-        response = JSONResponse(
-            {"detail": "Unauthorized"}, 401, headers={"WWW-Authenticate": "Bearer"}
-        )
-        return await response(scope, receive, send)
-    await mcp_app(scope, receive, send)
+    auth = Headers(scope=scope).get("authorization")
+    grant = None
+    if not trusted(auth):
+        grant = await anyio.to_thread.run_sync(principal, auth)
+        if not grant:
+            response = JSONResponse(
+                {"detail": "Unauthorized"}, 401, headers={"WWW-Authenticate": "Bearer"}
+            )
+            return await response(scope, receive, send)
+    context = chat_scope.set(grant)
+    try:
+        await mcp_app(scope, receive, send)
+    finally:
+        chat_scope.reset(context)
 
 
 app.mount("/", protected)
