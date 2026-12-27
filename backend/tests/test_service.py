@@ -101,7 +101,10 @@ def test_reader(client, fixture_url):
         == "Reader"
     )
     assert client.get("/api/me").json()["preferences_text"] == "trees"
-    assert client.get("/api/search?q=trees").json()[0]["id"] == aid
+    hit = client.get("/api/search", params={"q": "computers compilers"}).json()
+    assert hit and hit[0]["id"] == aid and hit[0]["similarity"] > 0
+    assert client.get("/api/search?q=").status_code == 422
+    assert client.get("/api/search?q=%20%20").status_code == 422
     assert client.patch("/api/me", json={"preferences_text": ""}).json()["preferences_text"] == ""
     with db() as c:
         assert one(c, "SELECT preferences_embedding IS NULL cleared FROM users WHERE id=1")[
