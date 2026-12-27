@@ -221,6 +221,8 @@ article {
   max-width: 750px;
   margin: auto;
   overflow-wrap: anywhere;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 .hero {
   position: relative;
@@ -343,7 +345,10 @@ h1 {
 .copy p,
 .copy figure,
 .copy blockquote,
-.copy pre {
+.copy pre,
+.copy hr,
+.copy ul,
+.copy ol {
   margin: 0 0 1.2em;
 }
 .copy img {
@@ -351,6 +356,9 @@ h1 {
   max-width: 100%;
   height: auto;
   margin: 1em auto;
+  -webkit-user-drag: none;
+  user-select: none;
+  pointer-events: none;
 }
 .copy h1,
 .copy h2,
@@ -375,18 +383,41 @@ h1 {
     monospace;
   background: var(--soft);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .copy pre {
   padding: 12px;
   border-radius: 7px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.copy code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+.copy pre code {
+  padding: 0;
+  background: none;
 }
 .copy ul,
 .copy ol {
   padding-left: 1.35em;
 }
+.copy li + li {
+  margin-top: 0.35em;
+}
+.copy hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
 .copy figcaption {
   font: 14px/1.4 system-ui;
   color: var(--sub);
+  text-align: center;
+  margin-top: 0.4em;
+}
+.copy a {
+  pointer-events: auto;
 }
 a {
   color: var(--accent);
