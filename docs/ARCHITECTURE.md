@@ -4,7 +4,7 @@
 
 Capacitor serves the static HTML and ES modules in `src/`. The npm build copies them into `www/` and Capacitor sync copies the result into the iOS target. Edit the source. The shared build commands regenerate both copies. A simulator-only WebKit user agent suffix selects loopback in `config.js`. The phone uses the Mac LAN address. A server change switches local storage namespaces so the old token stays with its own origin.
 
-The wordmark renders before any request. Registration returns an opaque token. The reader saves it in local storage along with the current article ID, reason, scroll position and the next pick's ID. Article bodies stay in memory. Reopening a story fetches its latest reaction and highlights. A cold start needs the API. Images load directly from their publishers. An unavailable image falls back to a cover or list icon.
+The wordmark renders before any request. Registration returns an opaque token. The reader saves it in local storage along with the current article ID, reason, scroll position and the next pick's ID. Article bodies stay in memory. Reopening a story fetches its latest reaction and highlights. A cold start overlaps `/me` with the saved article fetch. Showing an article primes the next pick before the view POST returns. Reader JSON omits `content_text` and is gzip-compressed over the wire. Images load directly from their publishers. An unavailable image falls back to a cover or list icon.
 
 The Read panel scrolls independently of the action bar. Horizontal drags use CSS transforms. A right swipe past 80 points or a fast flick advances. A left swipe restores an in-memory history entry with its position. Each new article triggers a view, then debounced updates increase the maximum depth. Fetching a recommendation consumes that queue entry. Only displaying it records a view.
 
@@ -14,9 +14,9 @@ Recent loads five rows and expands in pages of 25. Admin requests 100 lightweigh
 
 ## Service
 
-One Uvicorn process runs FastAPI and the official FastMCP streamable HTTP server. The lifespan starts the pool and the MCP session manager. Blocking routes run in worker threads. MCP calls dispatch database, network and inference work to threads. A bulk request allows four concurrent imports. The database pool has 1 to 12 connections. Scraping and article inference happen before a connection is reserved for the insert.
+One Uvicorn process runs FastAPI and the official FastMCP streamable HTTP server. The lifespan starts the pool and the MCP session manager, then warms the local BGE model in a background task so the first search avoids a cold load. Blocking routes run in worker threads. MCP calls dispatch database, network and inference work to threads. A bulk request allows four concurrent imports. The database pool has 1 to 12 connections. Scraping and article inference happen before a connection is reserved for the insert. GZipMiddleware compresses responses over 500 bytes.
 
-Startup takes a migration lock, enables `vector`, applies sorted SQL files transactionally and records their names in `schema_migrations`. Missing broad tags are embedded once. A second lock serializes first registration. The original token hash lives in `users`, with additional hashes in `paired_devices`. Pairing atomically removes a live code and issues a different token. Shared-secret REST requests must name a real user and inherit that user's role.
+Startup takes a migration lock, enables `vector`, applies sorted SQL files transactionally and records their names in `schema_migrations`. Missing broad tags are embedded once. Queue, domain and reaction indexes keep `/next` and ranking lookups cheap. A second lock serializes first registration. The original token hash lives in `users`, with additional hashes in `paired_devices`. Pairing atomically removes a live code and issues a different token. Shared-secret REST requests must name a real user and inherit that user's role.
 
 ## Import and tagging
 

@@ -88,8 +88,11 @@ bar.onclick = (event) => {
 function renderMarks() {
   const root = $('.copy')
   root.innerHTML = current.content_html
-  root.classList.toggle('plain', root.textContent !== current.content_text)
-  if (root.classList.contains('plain')) root.textContent = current.content_text
+  // Reader payloads omit content_text (~half the JSON). Fall back only when HTML is empty.
+  if (!root.textContent.trim() && current.content_text) {
+    root.classList.add('plain')
+    root.textContent = current.content_text
+  }
   paint(root, current.highlights)
   root.querySelectorAll('img').forEach((image) => {
     image.loading = 'lazy'
@@ -166,16 +169,20 @@ async function show(item, scroll = 0) {
   render(item)
   panel.scrollTop = scroll
   progress()
-  await saveView(item, true)
+  // Prefetch the next pick immediately so swipe-right does not wait on the view POST.
   prime()
+  await saveView(item, true)
 }
-export async function startReader() {
+export async function startReader(prefetched) {
   if (current) return
   article.innerHTML = loading
   const saved = localStorage.getItem(key)
   if (!saved) return show(await requestNext())
   try {
-    const item = await api(path(saved))
+    const item =
+      prefetched && prefetched.id === Number(saved)
+        ? prefetched
+        : await api(path(saved))
     item.reason = localStorage.getItem(key + '-reason')
     let queued = JSON.parse(localStorage.getItem(key + '-next') || 'null')
     // Only a Grok pick was consumed server-side; a fallback pick may be stale after an agent

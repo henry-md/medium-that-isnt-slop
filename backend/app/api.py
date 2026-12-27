@@ -89,7 +89,7 @@ def liked(u: User):
 
 @router.get("/next")
 def next_article(u: User, after_article_id: int | None = None):
-    rows = discovery.upcoming(u["id"], after=after_article_id, consume=True)
+    rows = discovery.upcoming(u["id"], after=after_article_id, consume=True, cards=False)
     return (
         (library.detail(rows[0]["id"], True, u["id"]) | {"reason": rows[0]["reason"]})
         if rows
