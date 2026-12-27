@@ -129,7 +129,7 @@ def push(uid, items, replace):
 
 
 # pgvector 0.5 supports elementwise multiplication. Cosine distance normalizes the mean.
-RANKING = f"""WITH taste AS (
+RANKING_CORE = f"""WITH taste AS (
     SELECT avg(signal) AS center FROM (
       SELECT a.embedding * array_fill(value::real,ARRAY[384])::vector AS signal
         FROM reactions r JOIN articles a ON a.id=r.article_id WHERE user_id=%(uid)s
@@ -141,23 +141,27 @@ RANKING = f"""WITH taste AS (
     SELECT source_domain FROM views JOIN articles a ON article_id=a.id WHERE user_id=%(uid)s
     ORDER BY last_viewed_at DESC LIMIT 3
 )
-SELECT {CARD}, CASE WHEN vector_norm(center)>0 THEN 'Similar to things you liked' ELSE 'From the library' END reason
+SELECT {{cols}}, CASE WHEN vector_norm(center)>0 THEN 'Similar to things you liked' ELSE 'From the library' END reason
 FROM articles a CROSS JOIN taste WHERE {ELIGIBLE} AND a.id<>%(after)s AND a.id<>ALL(%(omit)s)
 ORDER BY (CASE WHEN vector_norm(center)>0 THEN 1-(a.embedding <=> center) ELSE 0 END
     + 0.045 / (1+greatest(0,extract(epoch FROM (now()-coalesce(a.published_at,a.created_at))))/31536000)
     - CASE WHEN source_domain IN (SELECT * FROM recent_sources) THEN 0.035 ELSE 0 END
     + random()*0.004) DESC LIMIT %(limit)s"""
+RANKING = RANKING_CORE.format(cols=CARD)
 
 
-def upcoming(uid, limit=1, after=None, consume=False):
+def upcoming(uid, limit=1, after=None, consume=False, *, cards=True):
+    """Return upcoming picks. cards=False returns only id+reason (for /next before detail)."""
     args = {"uid": uid, "limit": check_limit(limit), "after": after or 0}
+    cols = CARD if cards else "a.id"
+    ranking = RANKING if cards else RANKING_CORE.format(cols="a.id")
     with db() as c:
         if consume:
             c.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (uid,))
             c.execute(RETIRE_INELIGIBLE, args)
         rows = all_rows(
             c,
-            f"""SELECT {CARD},'Picked by Grok: '||q.reason reason,q.id queue_id
+            f"""SELECT {cols},'Picked by Grok: '||q.reason reason,q.id queue_id
             FROM recommendations q JOIN articles a ON a.id=q.article_id
             WHERE q.user_id=%(uid)s AND consumed_at IS NULL AND a.id<>%(after)s AND {ELIGIBLE}
             ORDER BY q.position,q.id LIMIT %(limit)s""",
@@ -169,6 +173,6 @@ def upcoming(uid, limit=1, after=None, consume=False):
                 c.execute("UPDATE recommendations SET consumed_at=now() WHERE id=%s", (qid,))
         if len(rows) < limit:
             rows += all_rows(
-                c, RANKING, {**args, "omit": [r["id"] for r in rows], "limit": limit - len(rows)}
+                c, ranking, {**args, "omit": [r["id"] for r in rows], "limit": limit - len(rows)}
             )
         return rows

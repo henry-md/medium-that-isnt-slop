@@ -136,14 +136,35 @@ def merge_tag(src, dst, name=None):
             c.execute("UPDATE tags SET slug=%s, name=coalesce(%s,name) WHERE id=%s", (dst, name, s_row["id"]))
             return {"renamed": True, "slug": dst}
         sid, did = s_row["id"], d_row["id"]
+        if sid == did:
+            return {"renamed": False, "merged_into": dst}
         c.execute(
             """INSERT INTO article_tags(article_id,tag_id,confidence,source)
                SELECT article_id,%s,confidence,source FROM article_tags WHERE tag_id=%s
-               ON CONFLICT DO NOTHING""", (did, sid))
+               ON CONFLICT DO NOTHING""",
+            (did, sid),
+        )
         c.execute(
             """INSERT INTO user_liked_tags(user_id,tag_id,weight,reason,updated_at)
                SELECT user_id,%s,weight,reason,updated_at FROM user_liked_tags WHERE tag_id=%s
-               ON CONFLICT DO NOTHING""", (did, sid))
+               ON CONFLICT DO NOTHING""",
+            (did, sid),
+        )
+        # Drop source queue rows that would violate UNIQUE(tag_id, article_id) after remap.
+        # Prefer keeping the destination row; bump its similarity when the source scored higher.
+        c.execute(
+            """UPDATE tag_backfill_queue AS dst SET similarity=GREATEST(dst.similarity, src.similarity)
+               FROM tag_backfill_queue AS src
+               WHERE src.tag_id=%s AND dst.tag_id=%s AND src.article_id=dst.article_id""",
+            (sid, did),
+        )
+        c.execute(
+            """DELETE FROM tag_backfill_queue AS src
+               WHERE src.tag_id=%s AND EXISTS (
+                 SELECT 1 FROM tag_backfill_queue dst
+                 WHERE dst.tag_id=%s AND dst.article_id=src.article_id)""",
+            (sid, did),
+        )
         c.execute("UPDATE tag_backfill_queue SET tag_id=%s WHERE tag_id=%s", (did, sid))
         c.execute("DELETE FROM tags WHERE id=%s", (sid,))
         return {"renamed": False, "merged_into": dst}
@@ -172,13 +193,22 @@ def add_article(url, *, tags=None, added_by="agent", **content):
             if tags:
                 assign(c, aid, tags)
             else:
+                attached = one(
+                    c,
+                    """WITH ranked AS (
+                         SELECT id,1-(embedding <=> %s) sim FROM tags ORDER BY sim DESC,id LIMIT 3),
+                       inserted AS (
+                         INSERT INTO article_tags
+                         SELECT %s,id,sim,'embedding' FROM ranked
+                         WHERE sim>=%s AND sim>=(SELECT max(sim)-0.055 FROM ranked)
+                         RETURNING tag_id)
+                       SELECT count(*)::int n FROM inserted""",
+                    (vec, aid, AUTO_TAG_MIN_SIM),
+                )["n"]
                 c.execute(
-                    """WITH ranked AS (SELECT id,1-(embedding <=> %s) sim FROM tags ORDER BY sim DESC,id LIMIT 3)
-                INSERT INTO article_tags SELECT %s,id,sim,'embedding' FROM ranked
-                WHERE sim>=(SELECT max(sim)-0.055 FROM ranked)""",
-                    (vec, aid),
+                    "UPDATE articles SET tag_status=%s WHERE id=%s",
+                    ("needs_review" if attached else "untagged", aid),
                 )
-                c.execute("UPDATE articles SET tag_status='needs_review' WHERE id=%s", (aid,))
         return summary(c, key, bool(row))
 
 
@@ -194,14 +224,18 @@ def create_tag(slug, name, description):
     vec = embed(f"{name}: {description}")
     with db() as c:
         c.execute("SELECT pg_advisory_xact_lock(578788)")
+        if one(c, "SELECT 1 FROM tags WHERE slug=%s", (slug,)):
+            raise ValueError("That tag already exists")
+        if dup := near_duplicate_slug(c, slug, name):
+            raise ValueError(
+                f"Near-duplicate of existing tag '{dup}'. Use merge_tags or pick a distinct name."
+            )
         tag = one(
             c,
             """INSERT INTO tags(slug,name,description,embedding) VALUES (%s,%s,%s,%s)
-                ON CONFLICT DO NOTHING RETURNING id,slug,name,description""",
+                RETURNING id,slug,name,description""",
             (slug, name, description, vec),
         )
-        if not tag:
-            raise ValueError("That tag already exists")
         counts = one(
             c,
             """WITH candidates AS MATERIALIZED (
@@ -212,7 +246,8 @@ def create_tag(slug, name, description):
                 AND (SELECT count(*) FROM article_tags WHERE article_id=c.id)<3 RETURNING article_id),
             marked AS (UPDATE articles SET tag_status='needs_review' WHERE id IN (SELECT article_id FROM added)),
             queued AS (INSERT INTO tag_backfill_queue(tag_id,article_id,similarity)
-                SELECT %(tid)s,id,sim FROM candidates RETURNING id)
+                SELECT %(tid)s,id,sim FROM candidates
+                ON CONFLICT (tag_id,article_id) DO NOTHING RETURNING id)
             SELECT (SELECT count(*) FROM added) auto_attached,(SELECT count(*) FROM queued) queued""",
             {"vec": vec, "tid": tag["id"]},
         )
@@ -224,7 +259,19 @@ def resolve(queue_id, accept):
         c.execute("SELECT pg_advisory_xact_lock_shared(578788)")
         row = require(one(c, "SELECT * FROM tag_backfill_queue WHERE id=%s", (queue_id,)))
         aid, tid = row["article_id"], row["tag_id"]
+        if row["status"] != "pending":
+            already = row["status"] == "done"
+            if already != accept:
+                raise ValueError("Backfill item already resolved with a different decision")
+            return {"queue_id": queue_id, "accepted": already, "already_resolved": True}
         c.execute("SELECT id FROM articles WHERE id=%s FOR UPDATE", (aid,))
+        # Check the 1–3 cap before mutating the queue so a failed accept stays pending.
+        ids = [
+            r["tag_id"]
+            for r in all_rows(c, "SELECT tag_id FROM article_tags WHERE article_id=%s", (aid,))
+        ]
+        if accept and tid not in ids and len(ids) >= 3:
+            raise ValueError("Three tags already set. Use set_article_tags to replace them.")
         require(
             one(
                 c,
@@ -233,13 +280,7 @@ def resolve(queue_id, accept):
                 ("done" if accept else "skipped", queue_id),
             )
         )
-        ids = [
-            r["tag_id"]
-            for r in all_rows(c, "SELECT tag_id FROM article_tags WHERE article_id=%s", (aid,))
-        ]
         if accept:
-            if tid not in ids and len(ids) >= 3:
-                raise ValueError("Three tags already set. Use set_article_tags to replace them.")
             c.execute(
                 """INSERT INTO article_tags VALUES (%s,%s,%s,'agent') ON CONFLICT(article_id,tag_id)
                          DO UPDATE SET source='agent'""",
@@ -257,15 +298,19 @@ def resolve(queue_id, accept):
                    ELSE 'tagged' END WHERE id=%s""",
             (aid, aid, aid),
         )
-        return {"queue_id": queue_id, "accepted": accept}
+        return {"queue_id": queue_id, "accepted": accept, "already_resolved": False}
 
 
 def reviews(limit):
+    current = """ARRAY(SELECT t.slug FROM article_tags x JOIN tags t ON x.tag_id=t.id
+        WHERE x.article_id=a.id ORDER BY t.slug) AS current_tags,
+        ARRAY(SELECT t.name FROM article_tags x JOIN tags t ON x.tag_id=t.id
+        WHERE x.article_id=a.id ORDER BY t.slug) AS tag_names"""
     with db() as c:
         results = {
             key: all_rows(
                 c,
-                f"""SELECT a.id article_id,title,excerpt,{TAGS.replace("AS tags", "AS current_tags")}
+                f"""SELECT a.id article_id,title,excerpt,{current}
                 FROM articles a WHERE tag_status=%s ORDER BY a.id LIMIT %s""",
                 (key, check_limit(limit)),
             )
@@ -325,23 +370,21 @@ def highlights(c, uid, aid):
     )
 
 
-def detail(article_id, include_content=False, uid=None):
+def detail(article_id, include_content=False, uid=None, *, include_text=False):
+    """Load an article card or full body.
+
+    Reader responses omit content_text by default — it nearly doubles the JSON payload and the
+    WebView only renders content_html. Pass include_text=True when a caller needs the plain text.
+    """
     with db() as c:
-        extra = ",content_html,content_text" if include_content else ""
-        a = require(
-            one(
-                c,
-                f"SELECT {CARD},a.excerpt,{TAGS}{extra} FROM articles a WHERE a.id=%s",
-                (article_id,),
-            )
-        )
-        if uid:
-            reaction = one(
-                c,
-                "SELECT value FROM reactions WHERE user_id=%s AND article_id=%s",
-                (uid, article_id),
-            )
-            a.update(
-                reaction=reaction and reaction["value"], highlights=highlights(c, uid, article_id)
-            )
-        return a
+        cols = f"SELECT {CARD},a.excerpt,{TAGS}"
+        if include_content:
+            cols += ",content_html"
+            if include_text:
+                cols += ",content_text"
+        if uid is not None:
+            cols += ",(SELECT value FROM reactions WHERE user_id=%s AND article_id=a.id) AS reaction"
+            a = require(one(c, f"{cols} FROM articles a WHERE a.id=%s", (uid, article_id)))
+            a["highlights"] = highlights(c, uid, article_id)
+            return a
+        return require(one(c, f"{cols} FROM articles a WHERE a.id=%s", (article_id,)))
