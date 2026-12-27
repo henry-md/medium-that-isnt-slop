@@ -6,11 +6,11 @@ Capacitor serves the static HTML and ES modules in `src/`. The npm build copies 
 
 The wordmark renders before any request. Registration returns an opaque token. The reader saves it in local storage along with the current article ID, reason, scroll position and the next pick's ID. Article bodies stay in memory. Reopening a story fetches its latest reaction and highlights. A cold start overlaps `/me` with the saved article fetch. Showing an article primes the next pick before the view POST returns. Reader JSON omits `content_text` and is gzip-compressed over the wire. Images load directly from their publishers. An unavailable image falls back to a cover or list icon.
 
-The Read panel scrolls independently of the action bar. Horizontal drags use CSS transforms. A right swipe past 80 points or a fast flick advances. A left swipe restores an in-memory history entry with its position. Each new article triggers a view, then debounced updates increase the maximum depth. Fetching a recommendation consumes that queue entry. Only displaying it records a view.
+The Read panel scrolls independently of the action bar. Swipe left to advance and bring the next card in from the right. A right swipe restores a history entry and its scroll position. The reader peeks at a recommendation and only records a view after the foreground timer and scroll criteria are met.
 
 The server serializes sanitized block breaks into text nodes. DOM selections count UTF-16 units, so the reader converts them to Unicode code points before saving. The server verifies the exact quote and derives up to 48 surrounding characters on each side. Rendering tries the offsets first, then compares repeated quotes by context and distance. Each intersecting text node gets a mark, preserving inline formatting.
 
-Recent loads five rows and expands in pages of 25. Admin requests 100 lightweight records at a time by decreasing ID. A scroll container tracks loaded height. One animation-frame callback updates the visible 76-point rows with five extra rows on each side.
+Recent loads five rows and expands in pages of 25. The Read title list requests 100 lightweight records at a time by decreasing ID. A scroll container tracks loaded height. One animation-frame callback updates the visible 54-point rows with five extra rows on each side.
 
 ## Service
 
@@ -31,3 +31,11 @@ Startup takes a migration lock, enables `vector`, applies sorted SQL files trans
 The queue is ordered by user and position. A per-user row lock prevents two consuming requests from serving the same queued entry. Both ranking paths exclude viewed and disliked articles. The fallback uses the mean of positive article embeddings, negated disliked embeddings, the preference vector and weighted liked-tag vectors. Cosine distance normalizes that mean. A small freshness bonus, a penalty for recently seen domains and a random tie breaker vary the results. Cold starts use the same adjustments without personalization.
 
 Changing a target locks the settings row. The service dispatches eligible notifications after commit and stores the outcome of each HTTP attempt. An empty hook records a skip immediately. Retries run in process. A server restart can interrupt an outstanding notification. The [webhook contract](MCP.md) specifies signing and retry behavior.
+
+## Per-user library and chat
+
+The collection join determines which articles a user can read and rank. Shared article rows retain their IDs and embeddings. A removal records a tombstone and makes pending recommendations ineligible. URL aliases preserve deduplication through redirects. Ranking accounts for comments and the collection owner's removal and reaction history.
+
+Read includes a paginated title list and a collapsible add panel. The foreground clock pauses when the story is hidden or the app loses focus. Search uses trigram title and author matching or cosine ranking within the active collection. Recent also requires a persisted view.
+
+Chat stores turns, delivery attempts, callback timestamps, progress and cards. FastMCP reads the per-message grant on scoped requests. The client polls with authenticated REST and acknowledges each visible reply. See [decisions](DECISIONS.md), [MCP](MCP.md) and [QA](QA.md).

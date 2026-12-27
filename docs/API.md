@@ -41,3 +41,28 @@ A card has `id`, `title`, `url`, `source_domain`, `author`, `image_url`, `publis
 | POST `/admin/tags` | Send `slug`, `name` and `description`. Use lowercase alphanumeric words separated by hyphens. Returns `tag` and `backfill` with `auto_attached` and `queued`. |
 
 Successful responses use 200. Errors use `detail`. Expect 401 for invalid credentials or expired codes, 403 for restricted actions, 404 for a missing record, 409 when pairing is required and 422 for invalid fields or unreadable articles. FastAPI exposes the request schemas at `/openapi.json`.
+
+## Collections and reader search
+
+Read and Recent now use the authenticated user's active collection. Cards include `paywalled`. Full articles include `reaction_comment`. The app uses `GET /next?peek=true` for prefetch. The qualified view retires the pending recommendation. Older clients can still consume a recommendation using `/next` without `peek`.
+
+| Method and path | Request and result |
+| --- | --- |
+| GET `/collection` | Active `article_count`. |
+| GET `/articles?limit=50&cursor=42` | Active cards in descending ID order. |
+| POST `/articles` | Accepts `url`. Links or imports it. Check `added_to_collection` and `skipped`. |
+| DELETE `/articles/{id}` | Soft-removes membership. Returns `items` and the new `article_count`. Repeating it preserves that count. |
+| PUT `/articles/{id}/reaction` | Accepts `value` and optional `comment`. Omitting it preserves it. An empty or null comment clears it. |
+| GET `/search?q=n&mode=fuzzy&scope=read` | Fuzzy matching by title or author from one character. Semantic mode uses article vectors. The `recent` scope also requires a recorded view. Both exclude removals. |
+
+## Chat
+
+| Method and path | Bearer | Request and result |
+| --- | --- | --- |
+| POST `/chat/messages` | Device | Send `text`. Include UUID `request_id` to dedupe submissions and `retry_message_id` for an explicit retry. Returns HTTP 202 with `chat_id`, `message_id` and `stage:"sent"`. |
+| GET `/chat/messages` | Device | Up to 50 chronological turns with stage, timestamps, progress events, delivery attempts, error, reply and cards. Filter by `message_id` or pass `next_before` as a `before` cursor. |
+| POST `/chat/status` | Per-message | Send both IDs, `stage:"awake"` or `stage:"working"` and optional progress `text`. |
+| POST `/chat/reply` | Per-message | Send both IDs and `reply` or `text`. Optional `displayed_article_ids` attaches active articles. Cards already attached by MCP are kept. The first accepted reply wins. |
+| POST `/chat/visible` | Device | Send both IDs after a reply becomes visible. Stores the first acknowledgement. |
+
+Callbacks return 401 for the wrong bearer or an expired message. Extra fields are ignored.
