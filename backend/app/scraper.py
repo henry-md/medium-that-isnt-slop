@@ -1,4 +1,5 @@
 import ipaddress
+import json
 import math
 import re
 import socket
@@ -17,6 +18,52 @@ ALLOWED = set(
 )
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
 
+HOST_AUTHORS = {
+    "paulgraham.com": "Paul Graham",
+    "danluu.com": "Dan Luu",
+    "jvns.ca": "Julia Evans",
+    "simonwillison.net": "Simon Willison",
+    "lilianweng.github.io": "Lilian Weng",
+    "acoup.blog": "Bret Devereaux",
+    "gwern.net": "Gwern Branwen",
+}
+
+CREDIT = re.compile(
+    r"^(?:(?:photo|image|illustration|graphic|video)s?(?: by)?:? .{2,80}"
+    r"|[^.!?]{2,80}?(?:/| for | via )(?:Quanta Magazine|Getty Images|Shutterstock|Unsplash|AP Photo|Reuters))$",
+    re.I,
+)
+
+# Drop the matched block and everything after it once the body is underway.
+END_MATTER = re.compile(
+    r"^(?:"
+    r"More recent articles|"
+    r"Also in (Biology|Physics|Mathematics|Computer Science)|"
+    r"To read more on such topics,? visit|"
+    r"Reuse this work freely|"
+    r"Cite this work|"
+    r"BibTeX citation|"
+    r"Past versions|"
+    r"You can subscribe to my blog|"
+    r"If you(?:'d| would) like a review like this|"
+    r"Subscribe to (?:our|the|my) (?:newsletter|blog|mailing list)|"
+    r"Share this (?:article|post|essay)|"
+    r"Related (?:articles|posts|essays)|"
+    r"Leave a (?:reply|comment)|"
+    r"Comments?\s*$|"
+    r"Our articles and data visualizations rely on work|"
+    r"All visualizations, data, and articles produced by Our World in Data"
+    r")",
+    re.I,
+)
+
+CHALLENGE = re.compile(
+    r"Checking your browser|Just a moment\.\.\.|cf-browser-verification|"
+    r"Enable JavaScript and cookies to continue|Attention Required!|Access Denied|"
+    r"cf-challenge|challenge-platform",
+    re.I,
+)
+
 
 def canonical(url):
     u = urlsplit(url.strip())
@@ -27,7 +74,7 @@ def canonical(url):
         or "\\" in u.netloc
     ):
         raise ValueError("Use an HTTP or HTTPS URL without credentials")
-    host = u.hostname.encode("idna").decode()
+    host = u.hostname.encode("idna").decode().removeprefix("www.")
     if ":" in host:
         host = f"[{host}]"
     if u.port and u.port != {"https": 443, "http": 80}[u.scheme]:
@@ -40,6 +87,14 @@ def canonical(url):
         ]
     )
     return urlunsplit((u.scheme, host, u.path.rstrip("/") or "/", query, ""))
+
+
+def identity_urls(url):
+    """Canonical URL plus a www variant so older rows still dedupe."""
+    key = canonical(url)
+    parts = urlsplit(key)
+    www = urlunsplit((parts.scheme, "www." + parts.netloc, parts.path, parts.query, ""))
+    return [key, www]
 
 
 def public_address(host, port):
@@ -77,12 +132,15 @@ def download(url):
                 if r.is_redirect and "location" in r.headers:
                     url = urljoin(url, r.headers["location"])
                     continue
-                r.raise_for_status()
                 data = bytearray()
                 for chunk in r.iter_bytes(chunk_size=65536):
                     if len(data) + len(chunk) > LIMIT:
                         raise ValueError("Article exceeds 5 MB")
                     data.extend(chunk)
+                if r.status_code >= 400:
+                    if CHALLENGE.search(data.decode("utf-8", "ignore")[:4000]):
+                        raise ValueError("Publisher blocked the fetch (bot challenge)")
+                    raise ValueError("Could not fetch article: HTTPStatusError")
                 return bytes(data), url
         except httpx.HTTPError as exc:
             raise ValueError("Could not fetch article: " + type(exc).__name__) from None
@@ -106,16 +164,64 @@ def absolute(base, value):
         return None
 
 
-CREDIT = re.compile(
-    r"^(?:(?:photo|image|illustration|graphic|video)s?(?: by)?:? .{2,80}"
-    r"|[^.!?]{2,80}?(?:/| for | via )(?:Quanta Magazine|Getty Images|Shutterstock|Unsplash|AP Photo|Reuters))$",
-    re.I,
-)
-
-
 def is_credit(label):
     """Short image-credit lines such as "Kristina Armitage/Quanta Magazine"."""
     return 0 < len(label.split()) <= 12 and bool(CREDIT.match(label))
+
+
+def is_end_matter(label):
+    return bool(END_MATTER.match(label.strip()))
+
+
+def _author_name(value):
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if isinstance(value, dict):
+        return _author_name(value.get("name"))
+    if isinstance(value, list):
+        names = [n for n in (_author_name(v) for v in value) if n]
+        return "; ".join(names) if names else None
+    return None
+
+
+def author_from_html(tree):
+    for script in tree.xpath('//script[@type="application/ld+json"]/text()'):
+        try:
+            payload = json.loads(script)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        stack = payload if isinstance(payload, list) else [payload]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            if name := _author_name(node.get("author")):
+                return name
+            for key in ("@graph", "mainEntity", "hasPart"):
+                child = node.get(key)
+                if isinstance(child, list):
+                    stack.extend(child)
+                elif isinstance(child, dict):
+                    stack.append(child)
+    for content in tree.xpath(
+        '//meta[@name="author" or @property="author" or @property="article:author"]/@content'
+    ):
+        if name := _author_name(content):
+            if not name.startswith("http"):
+                return name
+    byline = []
+    for el in tree.xpath('//a[contains(@href,"/author/")]'):
+        name = " ".join(el.itertext()).strip()
+        if (
+            name
+            and name not in byline
+            and 1 <= len(name.split()) <= 6
+            and re.match(r"^[A-Za-z]", name)
+            and "function" not in name
+            and len(name) < 80
+        ):
+            byline.append(name)
+    return "; ".join(byline) if byline else None
 
 
 def clean(markup, base, metadata=None):
@@ -149,18 +255,19 @@ def clean(markup, base, metadata=None):
     if metadata:
         for i, node in enumerate(list(doc)):
             label = " ".join(node.text_content().split())
+            if not label and node.tag != "img":
+                continue
             if i < 6 and (
                 label == metadata["title"]
                 or label == "Listen to this essay"
-                or (label == "Introduction" and "quantamagazine.org" in (metadata.get("base") or ""))
+                or (
+                    label == "Introduction" and "quantamagazine.org" in (metadata.get("base") or "")
+                )
                 or re.match(r"^\d+ minute listen$|^This post is also available", label)
                 or (node.tag == "img" and i < 3 and metadata.get("image_url"))
             ):
                 node.drop_tree()
-            elif i > 5 and re.fullmatch(
-                r"Also in (Biology|Physics|Mathematics|Computer Science)|More recent articles",
-                label,
-            ):
+            elif i > 5 and is_end_matter(label):
                 for rest in list(node.itersiblings()):
                     rest.drop_tree()
                 node.drop_tree()
@@ -176,6 +283,8 @@ def clean(markup, base, metadata=None):
 
 def scrape(url):
     raw, base = download(url)
+    if CHALLENGE.search(raw.decode("utf-8", "ignore")[:4000]):
+        raise ValueError("Publisher blocked the fetch (bot challenge)")
     tree = html.fromstring(raw)
     meta = trafilatura.extract_metadata(raw, default_url=base)
     markup = trafilatura.extract(
@@ -189,27 +298,22 @@ def scrape(url):
     )
     if not meta or not meta.title or not markup:
         raise ValueError("Could not extract article and title")
+    if CHALLENGE.search(meta.title):
+        raise ValueError("Publisher blocked the fetch (bot challenge)")
     images = tree.xpath(
         '//meta[@property="og:image" or @name="twitter:image" or @property="twitter:image"]/@content'
     )
-    if meta.author and "quantamagazine.org" in base:
-        meta.author = re.sub(
+    host = urlsplit(base).hostname.removeprefix("www.") if urlsplit(base).hostname else ""
+    author = meta.author or author_from_html(tree) or HOST_AUTHORS.get(host)
+    if author and "quantamagazine.org" in base:
+        author = re.sub(
             r" (January|February|March|April|May|June|July|August|September|October|November|December)(?: [0-9]{1,2})?$",
             "",
-            meta.author,
+            author,
         )
     return dict(
         title=meta.title,
-        author=meta.author
-        or (
-            {
-                "paulgraham.com": "Paul Graham",
-                "danluu.com": "Dan Luu",
-                "jvns.ca": "Julia Evans",
-                "simonwillison.net": "Simon Willison",
-                "lilianweng.github.io": "Lilian Weng",
-            }.get(urlsplit(base).hostname.removeprefix("www."))
-        ),
+        author=author,
         published_at=meta.date,
         image_url=absolute(base, meta.image or next(iter(images), None)),
         content_html=markup,
@@ -224,12 +328,15 @@ def prepare(url, **provided):
     title = (data.get("title") or "").strip()
     if not title:
         raise ValueError("A title is required with supplied content")
+    if CHALLENGE.search(title):
+        raise ValueError("Publisher blocked the fetch (bot challenge)")
     markup = data.get("content_html") or "".join(
         f"<p>{escape(p)}</p>" for p in data["content_text"].splitlines() if p.strip()
     )
     if len(markup.encode()) > LIMIT:
         raise ValueError("Article exceeds 5 MB")
-    body, plain = clean(markup, data.get("base", url), data if "base" in data else None)
+    final = data.get("base", url)
+    body, plain = clean(markup, final, data if "base" in data else None)
     count = len(plain.split())
     if count < 150:
         raise ValueError("Article must contain at least 150 words")
@@ -238,13 +345,14 @@ def prepare(url, **provided):
         date = datetime.fromisoformat(date)
         if not date.tzinfo:
             date = date.replace(tzinfo=timezone.utc)
+    key = canonical(final)
     return dict(
-        url=canonical(url),
-        source_domain=urlsplit(url).hostname.removeprefix("www."),
+        url=key,
+        source_domain=urlsplit(key).hostname,
         title=title,
         author=data.get("author"),
         published_at=date,
-        image_url=absolute(url, data.get("image_url")),
+        image_url=absolute(final, data.get("image_url")),
         excerpt=data.get("excerpt") or " ".join(plain.split())[:300].rsplit(" ", 1)[0] + "…",
         content_html=body,
         content_text=plain,

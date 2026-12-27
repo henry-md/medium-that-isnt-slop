@@ -6,8 +6,8 @@ import argparse
 import asyncio
 from pathlib import Path
 
-from scripts.mcp_smoke import connect
 from app.config import DEFAULT_SECRET, ROOT
+from scripts.mcp_smoke import connect
 
 
 async def main(base, key):
