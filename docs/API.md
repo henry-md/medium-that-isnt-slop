@@ -65,4 +65,4 @@ Read and Recent now use the authenticated user's active collection. Cards includ
 | POST `/chat/reply` | Per-message | Send both IDs and `reply` or `text`. Optional `displayed_article_ids` attaches active articles. Cards already attached by MCP are kept. The first accepted reply wins. |
 | POST `/chat/visible` | Device | Send both IDs after a reply becomes visible. Stores the first acknowledgement. |
 
-Callbacks return 401 for the wrong bearer or an expired message. Extra fields are ignored.
+Send callback fields as a top-level JSON object with `Content-Type: application/json`. Both IDs accept UUID strings or their full decimal integer values. Stage names ignore case. Both callbacks accept `text`, `reply` or `message` for their text and ignore extra fields. A repeated valid reply returns HTTP 200 with `already_replied:true`. Invalid callback fields return 422 with a field explanation. A wrong bearer, mismatched IDs or expired message returns 401.

@@ -142,12 +142,18 @@ try {
       received: { received_at: 'now' }, awake: { awake_at: 'now' },
       working: { working_events: [{ text: 'Reading your likes' }] },
       replied: { reply: 'Try this article', replied_at: 'now',
-                 cards: [{ title: 'A public preview', url: 'https://example.org/preview', source_domain: 'example.org' }] },
+                 cards: [{ id: null, title: "DNS doesn't propagate", url: 'https://example.org/unrelated-slug',
+                           source_domain: 'example.org', author: 'Julia Evans', site_name: 'Julia Evans’ blog',
+                           image_url: 'https://example.org/dns.png', excerpt: 'How DNS records change.' }] },
     }
     chat = { ...chat, ...states[stage], stage }
     await page.locator('[data-stage=' + stage + ']').waitFor({ timeout: 6000 })
   }
-  assert.equal(await page.getByRole('link', { name: /A public preview/ }).getAttribute('href'), 'https://example.org/preview')
+  const preview = page.getByRole('link', { name: /DNS doesn't propagate/ })
+  assert.equal(await preview.getAttribute('href'), 'https://example.org/unrelated-slug')
+  assert.equal(await preview.locator('strong').textContent(), "DNS doesn't propagate")
+  assert.match(await preview.textContent(), /Julia Evans’ blog · Julia Evans/)
+  assert.match(await preview.textContent(), /How DNS records change/)
   await page.waitForTimeout(120)
   assert.equal(markedVisible, true)
   assert.deepEqual(errors, [])

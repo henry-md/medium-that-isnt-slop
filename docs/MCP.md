@@ -98,7 +98,7 @@ The master bearer keeps the maintenance inventory. For collection-aware calls, p
 | `remove_articles(article_ids,user_id=None,reason=None)` | Soft-removes up to 100 IDs. Returns per-ID results and the new active count. |
 | `push_recommendations(items,user_id=None,replace=True)` | Queues active articles. The `skipped` list identifies removed or absent membership. |
 | `discover_author_articles(author=None,url=None,limit=10,user_id=None)` | Ranks public candidate URLs and metadata against user signals without saving them. |
-| `display_articles_in_chat(article_ids=None,urls=None,note=None)` | Chat-bearer only. Attaches tappable cards with active article IDs or public URLs. Unknown URLs create a lightweight preview without adding to the library. |
+| `display_articles_in_chat(article_ids=None,urls=None,note=None)` | Chat-bearer only. Attaches tappable cards with active article IDs or public URLs. External URLs fetch publisher title, author, site, image and excerpt when available, with a short wait. They do not add anything to the library. |
 
 For author questions, read the signals, discover candidates and call `display_articles_in_chat` with the strongest URLs before replying. Leave the library intact. For “delete all except likes”, page through `list_articles`, preserve IDs from `get_user_signals.likes`, use `remove_articles`, then import until `get_status.article_count` reaches the requested number.
 
