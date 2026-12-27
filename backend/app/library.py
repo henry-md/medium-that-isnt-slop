@@ -6,7 +6,11 @@ from .scraper import canonical, prepare
 
 CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a.reading_minutes,a.word_count,a.tag_status"
 TAGS = """ARRAY(SELECT t.slug FROM article_tags x JOIN tags t ON x.tag_id=t.id
-        WHERE x.article_id=a.id ORDER BY t.slug) AS tags"""
+        WHERE x.article_id=a.id ORDER BY t.slug) AS tags,
+        ARRAY(SELECT t.name FROM article_tags x JOIN tags t ON x.tag_id=t.id
+        WHERE x.article_id=a.id ORDER BY t.slug) AS tag_names"""
+# Absolute cosine floor for first-pass auto-tagging (relative band still applies above it).
+AUTO_TAG_MIN_SIM = 0.45
 
 
 def require(row):
@@ -21,6 +25,10 @@ def check_limit(n):
     return n
 
 
+def normalize_tag_key(value):
+    return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
+
+
 def tag_ids(c, slugs):
     if len(set(slugs)) != len(slugs):
         raise ValueError("Duplicate tag")
@@ -31,6 +39,20 @@ def tag_ids(c, slugs):
     if len(ids) != len(slugs):
         raise ValueError("Unknown tag")
     return ids
+
+
+def near_duplicate_slug(c, slug, name):
+    """Return an existing slug that collides on normalized name or trivial plural, else None."""
+    want_slug, want_name = normalize_tag_key(slug), normalize_tag_key(name)
+    for row in all_rows(c, "SELECT slug, name FROM tags"):
+        existing_slug, existing_name = normalize_tag_key(row["slug"]), normalize_tag_key(row["name"])
+        if want_name and want_name == existing_name:
+            return row["slug"]
+        if want_slug == existing_slug:
+            return row["slug"]
+        if want_slug + "s" == existing_slug or existing_slug + "s" == want_slug:
+            return row["slug"]
+    return None
 
 
 def assign(c, article_id, slugs, confidence=None):

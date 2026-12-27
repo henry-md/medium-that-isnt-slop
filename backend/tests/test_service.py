@@ -218,9 +218,9 @@ def test_credit_lines():
 
 
 def test_merge_tag(client):
-    library.create_tag("dup-x1", "Dup", "Duplicate tag for merge test")
+    library.create_tag("dup-x1", "Dup One", "Duplicate tag for merge test")
     assert library.merge_tag("dup-x1", "dup-main")["renamed"]
-    library.create_tag("dup-x2", "Dup", "Second duplicate for merge test")
+    library.create_tag("dup-x2", "Dup Two", "Second duplicate for merge test")
     assert library.merge_tag("dup-x2", "dup-main") == {"renamed": False, "merged_into": "dup-main"}
     slugs = [t["slug"] for t in library.list_tags()]
     assert "dup-main" in slugs and "dup-x2" not in slugs and "dup-x1" not in slugs
@@ -317,3 +317,98 @@ def test_preferences_reactions_and_queue(client):
     assert all(not row["reason"].startswith("Picked by Grok") for row in feed)
     discovery.set_liked(1, [])
     assert client.get("/api/me/liked-tags").json() == []
+
+
+def _body(topic):
+    return (topic + " ") * 200
+
+
+def test_tagging_backfill_and_merge(client):
+    """Single tag table, 1–3 cap, merge conflict handling, backfill idempotency, display names."""
+    library.add_article(
+        "https://example.org/trees",
+        title="trees forest",
+        content_text=_body("trees forest wood"),
+        tags=["science", "history", "design"],
+    )
+    stars = library.add_article(
+        "https://example.org/stars",
+        title="stars sky",
+        content_text=_body("stars galaxies sky"),
+        tags=["science"],
+    )
+
+    # Creating a tag enqueues a backfill across existing articles.
+    created = library.create_tag("grove", "Grove", "trees forest wood nature canopy")
+    assert created["backfill"]["queued"] >= 1
+    queue = library.reviews(20)
+    assert queue["backfill"]
+    assert all("tag" in item and "queue_id" in item for item in queue["backfill"])
+
+    # Near-duplicates (same name or trivial plural) are rejected.
+    with pytest.raises(ValueError, match="Near-duplicate"):
+        library.create_tag("sciences", "Science", "Another science tag")
+    with pytest.raises(ValueError, match="Near-duplicate"):
+        library.create_tag("grove-extra", "Grove", "Same display name as grove")
+
+    # merge_tags remaps overlapping backfill rows without UNIQUE(tag_id, article_id) failures.
+    library.create_tag("grove-alt", "Grove Alt", "trees forest wood nature canopy")
+    with db() as c:
+        before = one(
+            c,
+            """SELECT count(*) n FROM tag_backfill_queue q JOIN tags t ON t.id=q.tag_id
+               WHERE t.slug IN ('grove','grove-alt') AND q.status='pending'""",
+        )["n"]
+        assert before >= 2
+    assert library.merge_tag("grove-alt", "grove") == {"renamed": False, "merged_into": "grove"}
+    slugs = {t["slug"] for t in library.list_tags()}
+    assert "grove" in slugs and "grove-alt" not in slugs
+    with db() as c:
+        clash = one(
+            c,
+            """SELECT count(*) n FROM (
+                 SELECT article_id FROM tag_backfill_queue q JOIN tags t ON t.id=q.tag_id
+                 WHERE t.slug='grove' GROUP BY article_id, tag_id HAVING count(*) > 1
+               ) d""",
+        )["n"]
+        assert clash == 0
+
+    # resolve_backfill_item is idempotent for the same decision.
+    pending = [item for item in library.reviews(20)["backfill"] if item["tag"] == "grove"]
+    assert pending
+    qid = pending[0]["queue_id"]
+    # Article for grove may already have 3 tags; reject path exercises idempotency safely.
+    first = library.resolve(qid, False)
+    assert first == {"queue_id": qid, "accepted": False, "already_resolved": False}
+    second = library.resolve(qid, False)
+    assert second == {"queue_id": qid, "accepted": False, "already_resolved": True}
+    with pytest.raises(ValueError, match="different decision"):
+        library.resolve(qid, True)
+
+    # Accept upgrades a provisional tag; repeating accept is a no-op.
+    sky = library.create_tag("skywatch", "Skywatch", "stars galaxies sky astronomy")
+    assert sky["backfill"]["auto_attached"] >= 1 or sky["backfill"]["queued"] >= 1
+    sky_item = next(item for item in library.reviews(20)["backfill"] if item["tag"] == "skywatch")
+    accepted = library.resolve(sky_item["queue_id"], True)
+    assert accepted["accepted"] is True and accepted["already_resolved"] is False
+    again = library.resolve(sky_item["queue_id"], True)
+    assert again == {
+        "queue_id": sky_item["queue_id"],
+        "accepted": True,
+        "already_resolved": True,
+    }
+    detail = library.detail(stars["article_id"])
+    assert "skywatch" in detail["tags"]
+    assert "Skywatch" in detail["tag_names"]
+    assert len(detail["tags"]) <= 3
+
+    # Weak embedding matches stay untagged rather than grabbing three unrelated tags.
+    weak = library.add_article(
+        "https://example.org/obscure",
+        title="zzz obscure unique",
+        content_text=_body("zzz obscure unique xyzzy"),
+    )
+    assert weak["tags"] == []
+    with db() as c:
+        status = one(c, "SELECT tag_status FROM articles WHERE id=%s", (weak["article_id"],))
+        assert status["tag_status"] == "untagged"
