@@ -14,6 +14,18 @@ const requestId = () => {
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.*)$/, '$1-$2-$3-$4-$5')
 }
 
+function cardTitle(card) {
+  if (card.title && card.title !== card.url) return card.title
+  try {
+    const slug = decodeURIComponent(new URL(card.url).pathname.split('/').filter(Boolean).at(-1) || '')
+    const title = slug.replace(/\.(?:html?|php)$/, '').replace(/[-_]+/g, ' ').trim()
+    if (title.length > 3) return title[0].toUpperCase() + title.slice(1)
+  } catch {
+    // A preview without usable metadata can still point to its original URL.
+  }
+  return card.source_domain || card.url
+}
+
 function turnHTML(m) {
   const working = m.working_events?.at(-1)?.text
   const pending = m.stage !== 'error' && m.stage !== 'replied'
@@ -27,7 +39,7 @@ function turnHTML(m) {
       ${m.stage === 'error' && !m.superseded_at ? '<button class="chat-retry">Retry</button>' : ''}
       ${m.reply ? `<div class="chat-reply">${esc(m.reply)}</div>` : ''}
       ${(m.cards || []).map((card) => `<a class="chat-card" href="${esc(card.url)}" target="_blank" rel="noopener noreferrer">
-        <span>${esc(card.source_domain)}</span><strong>${esc(card.title)}</strong>
+        <span>${esc(card.source_domain)}</span><strong>${esc(cardTitle(card))}</strong>
         ${card.note ? `<small>${esc(card.note)}</small>` : ''}</a>`).join('')}
     </div>`
 }
@@ -82,8 +94,10 @@ async function poll() {
   request = api('/chat/messages')
   try {
     const data = await request
-    before = data.next_before
-    if (!olderLoaded) $('#chat-older').hidden = !before
+    if (!olderLoaded) {
+      before = data.next_before
+      $('#chat-older').hidden = !before
+    }
     $('#chat-connection').textContent = ''
     render(data.messages)
   } catch {

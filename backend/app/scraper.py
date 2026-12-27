@@ -77,10 +77,26 @@ def canonical(url):
     ):
         raise ValueError("Use an HTTP or HTTPS URL without credentials")
     host = u.hostname.encode("idna").decode().removeprefix("www.")
-    if any(host == domain or host.endswith("." + domain) for domain in (
-        "freedium.cfd", "freedium-mirror.cfd", "scribe.rip", "12ft.io", "archive.org",
-        "archive.is", "archive.ph", "archive.today", "archive.md", "archive.li", "archive.vn",
-    )) or "freedium" in host.split(".") or host.startswith("archive."):
+    if (
+        any(
+            host == domain or host.endswith("." + domain)
+            for domain in (
+                "freedium.cfd",
+                "freedium-mirror.cfd",
+                "scribe.rip",
+                "12ft.io",
+                "archive.org",
+                "archive.is",
+                "archive.ph",
+                "archive.today",
+                "archive.md",
+                "archive.li",
+                "archive.vn",
+            )
+        )
+        or any(part.startswith("freedium") for part in host.split("."))
+        or host.startswith("archive.")
+    ):
         raise ValueError("Use the publisher’s original URL")
     if ":" in host:
         host = f"[{host}]"
@@ -300,43 +316,75 @@ def scrape(url):
         match = medium.ARTICLE_ID.search(urlsplit(url).path)
         try:
             raw_feed, _ = download(feed)
-            item = next((i for i in medium.feed_items(raw_feed)
-                         if match and match.group(1) in (i.get("guid", "") + i.get("link", ""))), None)
+            item = next(
+                (
+                    i
+                    for i in medium.feed_items(raw_feed)
+                    if match and match.group(1) in (i.get("guid", "") + i.get("link", ""))
+                ),
+                None,
+            )
         except (ValueError, etree.XMLSyntaxError):
             item = None
         if not item or not item.get("title"):
-            raise ValueError("Medium page blocked and article absent from the public RSS feed") from None
+            raise ValueError(
+                "Medium page blocked and article absent from the public RSS feed"
+            ) from None
         # Medium publishes full HTML in content:encoded for free stories and a short
         # description/continuation link for metered stories. Treat explicit locks as previews.
         markup = item.get("encoded", "")
-        locked = bool(medium.LOCKED.search(markup)) or not markup or bool(
-            re.search(r"Continue reading on Medium|read the full story", markup, re.I)
+        locked = (
+            bool(medium.LOCKED.search(markup))
+            or not markup
+            or bool(re.search(r"Continue reading on Medium|read the full story", markup, re.I))
         )
         if locked:
-            markup = "<p>" + escape(html.fragment_fromstring(item.get("description") or "",
-                                 create_parent="div").text_content()[:1000]) + "</p>"
-        return dict(title=item["title"], author=item.get("creator"), content_html=markup,
-                    base=url, paywalled=locked)
+            markup = (
+                "<p>"
+                + escape(
+                    html.fragment_fromstring(
+                        item.get("description") or "", create_parent="div"
+                    ).text_content()[:1000]
+                )
+                + "</p>"
+            )
+        return dict(
+            title=item["title"],
+            author=item.get("creator"),
+            content_html=markup,
+            base=url,
+            paywalled=locked,
+        )
 
     if CHALLENGE.search(raw.decode("utf-8", "ignore")[:4000]):
         raise ValueError("Publisher blocked the fetch (bot challenge)")
     tree = html.fromstring(raw)
     host = urlsplit(base).hostname or ""
-    medium_page = medium.is_medium(host) or any(
-        "medium" in value.lower() for value in tree.xpath(
-            '//meta[@property="al:ios:app_name" or @name="twitter:app:name:iphone"]/@content'
+    medium_page = (
+        medium.is_medium(host)
+        or any(
+            "medium" in value.lower()
+            for value in tree.xpath(
+                '//meta[@property="al:ios:app_name" or @name="twitter:app:name:iphone"]/@content'
+            )
         )
-    ) or b"mediumcdn.com" in raw or medium.is_medium(urlsplit(url).hostname or "")
+        or b"mediumcdn.com" in raw
+        or medium.is_medium(urlsplit(url).hostname or "")
+    )
     locked = medium_page and bool(medium.LOCKED.search(raw.decode("utf-8", "ignore")))
     meta = trafilatura.extract_metadata(raw, default_url=base)
-    markup = medium.public_preview(tree) if locked else trafilatura.extract(
-        raw,
-        url=base,
-        output_format="html",
-        include_comments=False,
-        include_links=True,
-        include_formatting=True,
-        include_images=True,
+    markup = (
+        medium.public_preview(tree)
+        if locked
+        else trafilatura.extract(
+            raw,
+            url=base,
+            output_format="html",
+            include_comments=False,
+            include_links=True,
+            include_formatting=True,
+            include_images=True,
+        )
     )
     if not meta or not meta.title or not markup:
         raise ValueError("Could not extract article and title")

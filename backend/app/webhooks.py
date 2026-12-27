@@ -61,7 +61,8 @@ def last_delivery(c, uid):
         """SELECT payload->>'delivery_id' delivery_id FROM webhook_deliveries
            WHERE event='target_raised' AND (payload->>'user_id'=%s OR
                (payload->>'user_id' IS NULL AND %s=(SELECT min(id) FROM users WHERE is_admin)))
-           ORDER BY id DESC LIMIT 1""", (str(uid), uid),
+           ORDER BY id DESC LIMIT 1""",
+        (str(uid), uid),
     )
     if not latest or not latest["delivery_id"]:
         return None
@@ -76,9 +77,7 @@ def last_delivery(c, uid):
         return None
     chosen = next((row for row in rows if row["ok"]), rows[-1])
     attempts = len(rows)
-    pending = (
-        not chosen["ok"] and chosen["error"] != "skipped" and attempts < MAX_ATTEMPTS
-    )
+    pending = not chosen["ok"] and chosen["error"] != "skipped" and attempts < MAX_ATTEMPTS
     return {**chosen, "attempt_count": attempts, "pending": pending}
 
 
@@ -120,9 +119,7 @@ def set_target(uid, target, background):
             one(c, "SELECT target_count FROM users WHERE id=%s FOR UPDATE", (uid,))["target_count"]
         )
         current = active_count(c, uid)
-        c.execute(
-            "UPDATE users SET target_count=%s WHERE id=%s", (target, uid)
-        )
+        c.execute("UPDATE users SET target_count=%s WHERE id=%s", (target, uid))
     result = {"target_count": target, "webhook": "unchanged"}
     if target > max(previous, current):
         url = os.getenv("GROKBOT_WEBHOOK_URL", "").strip()

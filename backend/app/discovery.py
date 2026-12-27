@@ -9,7 +9,9 @@ from .webhooks import last_delivery
 def status(admin=False, uid=None, *, scoped=False):
     with db() as c:
         uid = uid if uid is not None else primary_user(c)
-        stats = one(c, """WITH active AS (
+        stats = one(
+            c,
+            """WITH active AS (
               SELECT a.id,a.tag_status FROM articles a
               WHERE %(uid)s::bigint IS NULL OR EXISTS (
                 SELECT 1 FROM user_articles ua
@@ -23,7 +25,9 @@ def status(admin=False, uid=None, *, scoped=False):
             count(*) FILTER (WHERE tag_status='needs_review') needs_review_count,
             (SELECT count(*) FROM tag_backfill_queue JOIN active ON active.id=article_id
              WHERE status='pending') backfill_pending,
-            (SELECT count(*) FROM tags) tags_count FROM active""", {"uid": uid})
+            (SELECT count(*) FROM tags) tags_count FROM active""",
+            {"uid": uid},
+        )
         stats["needed"] = max(0, stats["target_count"] - stats["article_count"])
         if not scoped:
             stats["users"] = one(c, "SELECT count(*) n FROM users")["n"]
@@ -92,23 +96,28 @@ def signals(uid, limit):
         for value, key in [(1, "likes"), (-1, "dislikes")]:
             data[key] = all_rows(
                 c,
-                f"""SELECT r.article_id,title,url,r.comment,{TAGS} FROM reactions r
+                f"""SELECT r.article_id,title,url,author,r.comment,{TAGS} FROM reactions r
               JOIN articles a ON a.id=r.article_id JOIN user_articles ua USING (user_id,article_id)
               WHERE r.user_id=%s AND value=%s AND ua.removed_at IS NULL
               ORDER BY updated_at DESC LIMIT %s""",
                 (uid, value, check_limit(limit)),
             )
         data["removed"] = all_rows(
-            c, f"""SELECT ua.article_id,title,url,removed_at,removed_reason,{TAGS}
+            c,
+            f"""SELECT ua.article_id,title,url,removed_at,removed_reason,{TAGS}
                    FROM user_articles ua JOIN articles a ON a.id=ua.article_id
                    WHERE ua.user_id=%s AND ua.removed_at IS NOT NULL
-                   ORDER BY removed_at DESC,ua.article_id LIMIT %s""", (uid, limit),
+                   ORDER BY removed_at DESC,ua.article_id LIMIT %s""",
+            (uid, limit),
         )
         data["highlights"] = all_rows(
             c,
             """SELECT h.article_id,title,quote,note FROM highlights h
             JOIN articles a ON a.id=h.article_id JOIN user_articles ua USING(user_id,article_id)
-            WHERE h.user_id=%s AND ua.removed_at IS NULL ORDER BY h.created_at DESC LIMIT %s""",
+            WHERE h.user_id=%s AND ua.removed_at IS NULL
+            AND (NOT a.paywalled OR h.quote=substring(a.content_text, h.start_offset+1,
+                                                       h.end_offset-h.start_offset))
+            ORDER BY h.created_at DESC LIMIT %s""",
             (uid, limit),
         )
         data["recently_viewed"] = recent(c, uid, limit)
@@ -140,11 +149,18 @@ def push(uid, items, replace):
         )["n"]
         queued, skipped = 0, []
         for pos, item in enumerate(items, start + 1):
-            member = one(c, "SELECT removed_at FROM user_articles WHERE user_id=%s AND article_id=%s",
-                         (uid, item.article_id))
+            member = one(
+                c,
+                "SELECT removed_at FROM user_articles WHERE user_id=%s AND article_id=%s",
+                (uid, item.article_id),
+            )
             if not member or member["removed_at"]:
-                skipped.append({"article_id": item.article_id, "skipped":
-                                "removed_by_user" if member else "not_in_collection"})
+                skipped.append(
+                    {
+                        "article_id": item.article_id,
+                        "skipped": "removed_by_user" if member else "not_in_collection",
+                    }
+                )
                 continue
             if not one(
                 c,
@@ -154,7 +170,11 @@ def push(uid, items, replace):
             ):
                 raise ValueError("Missing article or duplicate recommendation")
             queued += 1
-        return {"queued": queued, "batch_id": str(batch), **({"skipped": skipped} if skipped else {})}
+        return {
+            "queued": queued,
+            "batch_id": str(batch),
+            **({"skipped": skipped} if skipped else {}),
+        }
 
 
 # pgvector 0.5 supports elementwise multiplication. Cosine distance normalizes the mean.
@@ -171,9 +191,9 @@ ORDER BY (CASE WHEN vector_norm(center)>0 THEN 1-(a.embedding <=> center) ELSE 0
 RANKING = RANKING_CORE.format(cols=CARD)
 
 
-def upcoming(uid, limit=1, after=None, consume=False, *, cards=True):
+def upcoming(uid, limit=1, after=None, consume=False, *, cards=True, skip=()):
     """Return upcoming picks. cards=False returns only id+reason (for /next before detail)."""
-    args = {"uid": uid, "limit": check_limit(limit), "after": after or 0}
+    args = {"uid": uid, "limit": check_limit(limit), "after": after or 0, "omit": list(skip)}
     cols = CARD if cards else "a.id"
     ranking = RANKING if cards else RANKING_CORE.format(cols="a.id")
     with db() as c:
@@ -184,7 +204,7 @@ def upcoming(uid, limit=1, after=None, consume=False, *, cards=True):
             c,
             f"""SELECT {cols},'Picked by Grok: '||q.reason reason,q.id queue_id
             FROM recommendations q JOIN articles a ON a.id=q.article_id
-            WHERE q.user_id=%(uid)s AND consumed_at IS NULL AND a.id<>%(after)s AND {ELIGIBLE}
+            WHERE q.user_id=%(uid)s AND consumed_at IS NULL AND a.id<>%(after)s AND a.id<>ALL(%(omit)s) AND {ELIGIBLE}
             ORDER BY q.position,q.id LIMIT %(limit)s""",
             args,
         )
@@ -194,6 +214,8 @@ def upcoming(uid, limit=1, after=None, consume=False, *, cards=True):
                 c.execute("UPDATE recommendations SET consumed_at=now() WHERE id=%s", (qid,))
         if len(rows) < limit:
             rows += all_rows(
-                c, ranking, {**args, "omit": [r["id"] for r in rows], "limit": limit - len(rows)}
+                c,
+                ranking,
+                {**args, "omit": [*skip, *(r["id"] for r in rows)], "limit": limit - len(rows)},
             )
         return rows

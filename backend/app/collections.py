@@ -18,9 +18,12 @@ def lock_user(c, uid):
 
 
 def require_active(c, uid, aid):
-    if not one(c, """SELECT 1 FROM user_articles
+    if not one(
+        c,
+        """SELECT 1 FROM user_articles
                      WHERE user_id=%s AND article_id=%s AND removed_at IS NULL FOR SHARE""",
-               (uid, aid)):
+        (uid, aid),
+    ):
         raise LookupError("Article not found in collection")
 
 
@@ -29,15 +32,21 @@ def attach(c, uid, result, added_by):
         return result
     aid = result["article_id"]
     inserted = one(
-        c, """INSERT INTO user_articles(user_id,article_id,added_by)
+        c,
+        """INSERT INTO user_articles(user_id,article_id,added_by)
               VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING article_id""",
         (uid, aid, added_by),
     )
     if inserted:
         return {**result, "added_to_collection": True}
-    row = one(c, "SELECT removed_at FROM user_articles WHERE user_id=%s AND article_id=%s", (uid, aid))
-    return {**result, "added_to_collection": False,
-            **({"skipped": "removed_by_user"} if row["removed_at"] else {})}
+    row = one(
+        c, "SELECT removed_at FROM user_articles WHERE user_id=%s AND article_id=%s", (uid, aid)
+    )
+    return {
+        **result,
+        "added_to_collection": False,
+        **({"skipped": "removed_by_user"} if row["removed_at"] else {}),
+    }
 
 
 def remove(uid, ids, reason=None):
@@ -46,19 +55,37 @@ def remove(uid, ids, reason=None):
     ids = list(dict.fromkeys(ids))
     with db() as c:
         lock_user(c, uid)
-        changed = {r["article_id"] for r in all_rows(
-            c, """UPDATE user_articles SET removed_at=now(),removed_reason=%s
+        changed = {
+            r["article_id"]
+            for r in all_rows(
+                c,
+                """UPDATE user_articles SET removed_at=now(),removed_reason=%s
                   WHERE user_id=%s AND article_id=ANY(%s) AND removed_at IS NULL
-                  RETURNING article_id""", (reason, uid, ids)
-        )}
-        existing = {r["article_id"] for r in all_rows(
-            c, "SELECT article_id FROM user_articles WHERE user_id=%s AND article_id=ANY(%s)",
-            (uid, ids),
-        )}
+                  RETURNING article_id""",
+                (reason, uid, ids),
+            )
+        }
+        existing = {
+            r["article_id"]
+            for r in all_rows(
+                c,
+                "SELECT article_id FROM user_articles WHERE user_id=%s AND article_id=ANY(%s)",
+                (uid, ids),
+            )
+        }
         return {
-            "items": [{"article_id": aid, "removed": aid in changed,
-                       **({"skipped": "already_removed" if aid in existing else "not_in_collection"}
-                          if aid not in changed else {})} for aid in ids],
+            "items": [
+                {
+                    "article_id": aid,
+                    "removed": aid in changed,
+                    **(
+                        {"skipped": "already_removed" if aid in existing else "not_in_collection"}
+                        if aid not in changed
+                        else {}
+                    ),
+                }
+                for aid in ids
+            ],
             "article_count": active_count(c, uid),
         }
 

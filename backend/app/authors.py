@@ -23,7 +23,9 @@ def public_candidates(author, url):
         raw, _ = download(feed)
         return [
             (i["link"], i["title"], "")
-            for i in medium.feed_items(raw) if i.get("link") and i.get("title")
+            for i in medium.feed_items(raw)
+            if i.get("link")
+            and i.get("title")
             and (not author or not i.get("creator") or i["creator"].casefold() == author.casefold())
         ][:50]
     index = INDEXES.get((author or "").lower())
@@ -36,9 +38,14 @@ def public_candidates(author, url):
         target = urljoin(base, a.get("href"))
         title = " ".join(a.text_content().split())
         path = urlsplit(target).path
-        if len(title) >= 15 and urlsplit(target).hostname == urlsplit(base).hostname and (
-            ("paulgraham.com" in base and path.endswith(".html")) or
-            path.startswith(("/blog/", "/posts/")) or ("danluu.com" in base and path.count("/") >= 2)
+        if (
+            len(title) >= 15
+            and urlsplit(target).hostname == urlsplit(base).hostname
+            and (
+                ("paulgraham.com" in base and path.endswith(".html"))
+                or path.startswith(("/blog/", "/posts/"))
+                or ("danluu.com" in base and path.count("/") >= 2)
+            )
         ):
             candidates.append((target, title, ""))
     return candidates[:60]
@@ -48,26 +55,43 @@ def discover(uid, author, url, limit):
     limit = check_limit(limit)
     args = {"uid": uid, "author": author, "urls": identity_urls(url) if url else []}
     with db() as c:
-        source = one(c, "SELECT author,url FROM articles WHERE url=ANY(%s) LIMIT 1", (args["urls"],))
+        source = one(
+            c, "SELECT author,url FROM articles WHERE url=ANY(%s) LIMIT 1", (args["urls"],)
+        )
         if source:
             author = author or source["author"]
             url = source["url"]
         if not url and author:
-            row = one(c, """SELECT url FROM articles a JOIN user_articles ua ON ua.article_id=a.id
+            row = one(
+                c,
+                """SELECT url FROM articles a JOIN user_articles ua ON ua.article_id=a.id
                          WHERE ua.user_id=%s AND ua.removed_at IS NULL AND lower(author)=lower(%s)
-                         ORDER BY a.id DESC LIMIT 1""", (uid, author))
+                         ORDER BY a.id DESC LIMIT 1""",
+                (uid, author),
+            )
             url = row["url"] if row else None
         if not author and not url:
             raise ValueError("Supply an author or an article/profile URL")
         args["author"] = author
-        known = all_rows(c, f"""WITH {TASTE} SELECT a.id,a.url,a.title,a.author,a.excerpt,
+        known = all_rows(
+            c,
+            f"""WITH {TASTE} SELECT a.id,a.url,a.title,a.author,a.excerpt,
                     CASE WHEN vector_norm(center)>0 THEN 1-(a.embedding <=> center) ELSE 0 END similarity
                     FROM articles a CROSS JOIN taste
                     WHERE lower(a.author)=lower(%(author)s) AND NOT EXISTS (
                     SELECT 1 FROM user_articles ua WHERE ua.user_id=%(uid)s AND ua.article_id=a.id)
-                    ORDER BY similarity DESC,a.id DESC LIMIT 100""", args)
-        excluded = {canonical(row["url"]) for row in all_rows(c, """SELECT a.url FROM articles a
-                    JOIN user_articles ua ON ua.article_id=a.id WHERE ua.user_id=%s""", (uid,))}
+                    ORDER BY similarity DESC,a.id DESC LIMIT 100""",
+            args,
+        )
+        excluded = {
+            canonical(row["url"])
+            for row in all_rows(
+                c,
+                """SELECT a.url FROM articles a
+                    JOIN user_articles ua ON ua.article_id=a.id WHERE ua.user_id=%s""",
+                (uid,),
+            )
+        }
         center = one(c, f"WITH {TASTE} SELECT center FROM taste", args)["center"]
     candidates = {canonical(row["url"]): row for row in known}
     try:
@@ -75,6 +99,7 @@ def discover(uid, author, url, limit):
     except (ValueError, etree.XMLSyntaxError):
         public = []
     from numpy.linalg import norm
+
     for link, title, excerpt in public:
         try:
             key = canonical(link)
@@ -83,6 +108,10 @@ def discover(uid, author, url, limit):
         if key in candidates or key in excluded or key in args["urls"]:
             continue
         vec = embed(f"{title}\n{excerpt}") if center is not None else None
-        similarity = float(vec @ center / (norm(vec) * norm(center))) if vec is not None and norm(center) else 0
+        similarity = (
+            float(vec @ center / (norm(vec) * norm(center)))
+            if vec is not None and norm(center)
+            else 0
+        )
         candidates[key] = dict(url=key, title=title, author=author, similarity=similarity)
     return sorted(candidates.values(), key=lambda row: (-row["similarity"], row["url"]))[:limit]

@@ -11,7 +11,8 @@ LOCKED = re.compile(
     r"Member.only story|This (?:story|article) is (?:for|only available to) Medium members"
     r'|"(?:isLocked|isMetered|locked|isMemberOnly)"\s*:\s*true'
     r'|"isAccessibleForFree"\s*:\s*(?:false|"false")'
-    r'|"visibility"\s*:\s*"(?:LOCKED|UNLISTED_LOCKED)"', re.I,
+    r'|"visibility"\s*:\s*"(?:LOCKED|UNLISTED_LOCKED)"',
+    re.I,
 )
 
 

@@ -38,8 +38,12 @@ def provision(body: Provision, authorization: str | None = Header(default=None))
             if row["device_token_hash"] != hashed:
                 raise HTTPException(409, "The existing eval account uses a different token")
             return {"user_id": row["id"]}
-        return one(c, """INSERT INTO users(display_name,device_token_hash,is_eval)
-                          VALUES ('Eval Test User',%s,true) RETURNING id user_id""", (hashed,))
+        return one(
+            c,
+            """INSERT INTO users(display_name,device_token_hash,is_eval)
+                          VALUES ('Eval Test User',%s,true) RETURNING id user_id""",
+            (hashed,),
+        )
 
 
 @router.get("/catalog")
@@ -57,13 +61,26 @@ def seed(body: Seed, authorization: str | None = Header(default=None)):
     master(authorization)
     with db() as c:
         uid = eval_user(c)
-        for table in ("chat_threads", "reactions", "highlights", "views", "recommendations",
-                      "user_liked_tags", "user_articles"):
+        for table in (
+            "chat_threads",
+            "reactions",
+            "highlights",
+            "views",
+            "recommendations",
+            "user_liked_tags",
+            "user_articles",
+        ):
             c.execute(f"DELETE FROM {table} WHERE user_id=%s", (uid,))
-        c.execute("""INSERT INTO user_articles(user_id,article_id,added_by)
-                     SELECT %s,id,'seed' FROM articles WHERE id=ANY(%s)""", (uid, body.article_ids))
-        c.execute("""UPDATE users SET target_count=0,preferences_text='',preferences_embedding=NULL
-                     WHERE id=%s""", (uid,))
+        c.execute(
+            """INSERT INTO user_articles(user_id,article_id,added_by)
+                     SELECT %s,id,'seed' FROM articles WHERE id=ANY(%s)""",
+            (uid, body.article_ids),
+        )
+        c.execute(
+            """UPDATE users SET target_count=0,preferences_text='',preferences_embedding=NULL
+                     WHERE id=%s""",
+            (uid,),
+        )
     return {"user_id": uid}
 
 
