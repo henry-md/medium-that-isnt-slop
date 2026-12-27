@@ -72,3 +72,13 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8789 --no-access-log
 ```
 
 Use the authorized REST client to raise the target on port 8789 above both counts. The listener prints `verified HMAC signature` with the payload and returns 204. Invalid input gets 401 and only the word `invalid`. Stop those two test processes when finished.
+
+## Maintenance tools (added December 27, 2026)
+
+| Call | Result or effect |
+| --- | --- |
+| `rescrape_articles(article_ids=[], source_domain=None)` | Re-scrapes with the current cleaner (up to 100), re-embeds when the embedded text changes, keeps ids, tags and history. Returns `changed`/`reembedded` per article. |
+| `delete_articles(article_ids)` | Deletes up to 50 articles. Tag links, queue entries, reactions, highlights and views cascade. |
+| `merge_tags(source_slug, target_slug, name=None)` | Re-points article tags, liked tags and backfill items to the target and deletes the source. Renames the source when the target slug does not exist. |
+
+The scraper drops short image-credit lines among the first blocks ("X/Quanta Magazine", "X for Quanta Magazine", "Photo: X", "/Getty Images" and similar) and Quanta's leading "Introduction" marker. `mcp_smoke.py` now deletes the articles it created and merges its probe tag into `writing`.
