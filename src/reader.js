@@ -1,6 +1,7 @@
 import { account, api } from './config.js'
 import { $, escapeText as esc, icon, loading, toast, confirmAction, run } from './ui.js'
 import { paint, selectionData } from './anchors.js'
+import { shouldArmSwipe, shouldCommitSwipe } from './gestures.js'
 
 const panel = $('#read'),
   article = $('article'),
@@ -267,13 +268,20 @@ panel.addEventListener(
   'touchmove',
   (e) => {
     if (!gesture) return
+    // Let the browser keep a text selection; don't convert it into a page swipe.
+    if (!getSelection().isCollapsed) {
+      if (gesture.dx) article.style.transform = ''
+      gesture = null
+      return
+    }
     const dx = e.touches[0].clientX - gesture.x,
       dy = e.touches[0].clientY - gesture.y
     if (!gesture.dx && Math.abs(dy) > 9 && Math.abs(dy) >= Math.abs(dx) * 0.75) {
       gesture = null
       return
     }
-    if (gesture.dx || (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4)) {
+    // Arm only after a clear horizontal drag so highlight taps and selections still click.
+    if (shouldArmSwipe(dx, dy, gesture.dx)) {
       if (e.cancelable) e.preventDefault()
       gesture.dx = dx
       article.style.transform = `translate3d(${dx}px,0,0)`
@@ -286,11 +294,7 @@ function endGesture(e) {
   const { dx, t } = gesture
   gesture = null
   if (!dx) return
-  if (
-    e.type === 'touchend' &&
-    (Math.abs(dx) > 80 || (Math.abs(dx) > 35 && Math.abs(dx) / (performance.now() - t) > 0.5)) &&
-    (dx > 0 || stack.length)
-  ) {
+  if (e.type === 'touchend' && shouldCommitSwipe(dx, performance.now() - t, stack.length > 0)) {
     run(() => advance(dx < 0))
   } else {
     article.animate([{ transform: article.style.transform }, { transform: 'none' }], { duration: 170 })

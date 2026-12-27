@@ -94,6 +94,21 @@ def test_reader(client, fixture_url):
     )
     assert client.get("/api/me").json()["preferences_text"] == "trees"
     assert client.get("/api/search?q=trees").json()[0]["id"] == aid
+    for i, topic in enumerate(["cities", "bridges", "canals"], 1):
+        library.add_article(
+            f"https://example.org/recent-{i}",
+            title=topic,
+            content_text=(topic + " ") * 200,
+            tags=["science"],
+        )
+    for article_id in (2, 3, 4, aid):
+        client.post(f"/api/articles/{article_id}/view", json={"opened": True})
+    page = client.get("/api/recently-viewed?limit=2&offset=0").json()
+    rest = client.get("/api/recently-viewed?limit=10&offset=2").json()
+    order = [row["id"] for row in page + rest]
+    assert order == [aid, 4, 3, 2] and len(order) == len(set(order))
+    client.post(f"/api/articles/{3}/view", json={"opened": True, "scroll_pct": 12})
+    assert [row["id"] for row in client.get("/api/recently-viewed").json()][0] == 3
 
 
 def test_ranking_and_review(client):
