@@ -98,10 +98,18 @@ def rescrape(article_id):
 
     Keeps the id, tags, reactions, views and queue entries. Returns what changed."""
     with db() as c:
-        row = require(one(c, "SELECT id,url,content_text,excerpt,title FROM articles WHERE id=%s", (article_id,)))
+        row = require(
+            one(
+                c,
+                "SELECT id,url,content_text,excerpt,title FROM articles WHERE id=%s",
+                (article_id,),
+            )
+        )
     a = prepare(row["url"])
     text_changed = a["content_text"] != row["content_text"]
-    embed_changed = embedding_text(a) != embedding_text({**row, "content_text": row["content_text"]})
+    embed_changed = embedding_text(a) != embedding_text(
+        {**row, "content_text": row["content_text"]}
+    )
     if not text_changed and not embed_changed:
         return {"article_id": article_id, "changed": False, "reembedded": False}
     vec = embed(embedding_text(a)) if embed_changed else None
@@ -123,7 +131,9 @@ def ids_for_domain(domain):
 def delete_articles(ids):
     """Delete articles; tag links, queue entries, reactions, highlights and views cascade."""
     with db() as c:
-        rows = c.execute("DELETE FROM articles WHERE id = ANY(%s) RETURNING id,title", (list(ids),)).fetchall()
+        rows = c.execute(
+            "DELETE FROM articles WHERE id = ANY(%s) RETURNING id,title", (list(ids),)
+        ).fetchall()
     return [dict(r) if not isinstance(r, tuple) else {"id": r[0], "title": r[1]} for r in rows]
 
 
@@ -133,7 +143,10 @@ def merge_tag(src, dst, name=None):
         s_row = require(one(c, "SELECT id FROM tags WHERE slug=%s", (src,)))
         d_row = one(c, "SELECT id FROM tags WHERE slug=%s", (dst,))
         if not d_row:
-            c.execute("UPDATE tags SET slug=%s, name=coalesce(%s,name) WHERE id=%s", (dst, name, s_row["id"]))
+            c.execute(
+                "UPDATE tags SET slug=%s, name=coalesce(%s,name) WHERE id=%s",
+                (dst, name, s_row["id"]),
+            )
             return {"renamed": True, "slug": dst}
         sid, did = s_row["id"], d_row["id"]
         if sid == did:
@@ -349,16 +362,39 @@ def list_articles(cursor=None, limit=50):
 
 
 def search(query, limit=10, exclude=None):
-    if not query.strip():
+    """Semantic article search via pgvector cosine distance.
+
+    Unfiltered queries use the HNSW index. When excluding a user's viewed articles,
+    results are ranked among the filtered set with an exact sort so HNSW post-filtering
+    cannot underfill LIMIT (pgvector applies WHERE after the ANN scan on older versions).
+    """
+    q = query.strip() if isinstance(query, str) else ""
+    if not q:
         raise ValueError("Enter a search term")
-    vec = embed(query, query=True)
+    limit = check_limit(limit)
+    vec = embed(q, query=True)
     with db() as c:
+        if exclude is None:
+            return all_rows(
+                c,
+                f"""SELECT {CARD},a.excerpt,1-(a.embedding <=> %s) similarity FROM articles a
+                ORDER BY a.embedding <=> %s LIMIT %s""",
+                (vec, vec, limit),
+            )
+        # Subquery without ORDER BY/LIMIT so the planner cannot use an HNSW ordered
+        # scan that filters after LIMIT and returns fewer than `limit` rows.
         return all_rows(
             c,
-            f"""SELECT {CARD},a.excerpt,1-(a.embedding <=> %s) similarity FROM articles a
-            WHERE NOT EXISTS (SELECT FROM views WHERE article_id=a.id AND user_id=%s)
-            ORDER BY a.embedding <=> %s LIMIT %s""",
-            (vec, exclude, vec, check_limit(limit)),
+            f"""SELECT id,title,url,source_domain,author,image_url,published_at,
+                       reading_minutes,word_count,tag_status,excerpt,1-dist AS similarity
+                FROM (
+                  SELECT {CARD},a.excerpt,a.embedding <=> %s AS dist FROM articles a
+                  WHERE NOT EXISTS (
+                    SELECT 1 FROM views WHERE article_id=a.id AND user_id=%s
+                  )
+                ) ranked
+                ORDER BY dist LIMIT %s""",
+            (vec, exclude, limit),
         )
 
 
