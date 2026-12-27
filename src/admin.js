@@ -1,23 +1,24 @@
 import { api } from './config.js'
+import { deliverySettled, raiseLabel, webhookStatus } from './admin-logic.js'
 import { $, escapeText as esc, loading, run, toast } from './ui.js'
 import { rowHeight, visibleRange } from './window.js'
 
 const page = $('#admin')
-const status = (d) =>
-  !d ? 'No deliveries' : d.ok ? 'Sent' : d.error === 'skipped' ? 'Skipped' : 'Failed'
+
 function update(s) {
   $('#total').textContent = 'Total articles: ' + s.article_count
   $('#target').textContent = 'Target: ' + s.target_count
   $('#amount').value = s.target_count
-  $('#stats').innerHTML = `<div>Untagged <b>${s.untagged_count}</b></div>
+  $('#stats').innerHTML = `<div>Needed <b>${s.needed}</b></div>
+    <div>Untagged <b>${s.untagged_count}</b></div>
     <div>Needs review <b>${s.needs_review_count}</b></div>
     <div>Backfill pending <b>${s.backfill_pending}</b></div>
-    <div>Last webhook <b>${status(s.last_webhook_delivery)}</b></div>`
-  $('#amount').oninput = () =>
-    ($('#raise').textContent =
-      Number($('#amount').value) > s.target_count ? 'Raise target' : 'Save target')
-  $('#raise').textContent = 'Raise target'
+    <div>Last webhook <b>${webhookStatus(s.last_webhook_delivery)}</b></div>`
+  const sync = () => ($('#raise').textContent = raiseLabel($('#amount').value, s.target_count))
+  $('#amount').oninput = sync
+  sync()
 }
+
 export async function admin() {
   page.innerHTML = loading
   const stats = await api('/admin/stats')
@@ -27,7 +28,7 @@ export async function admin() {
       <button type="button" aria-label="Decrease target">−</button>
       <input id="amount" type="number" inputmode="numeric" required min="0" max="2147483647" aria-label="Target count">
       <button type="button" aria-label="Increase target">+</button>
-    </div><button id="raise" class="primary">Raise target</button></form>
+    </div><button id="raise" class="primary" type="submit">Raise target</button></form>
     <div id="stats"></div></section>
     <details><summary>Add article by URL</summary>
       <form id="import"><input type="url" name="url" required placeholder="https://" aria-label="Article URL"><button class="primary">Add article</button><output></output></form>
@@ -39,38 +40,54 @@ export async function admin() {
     <h2>All articles</h2><div id="library"><div></div></div>`
   update(stats)
   const amount = $('#amount')
+  const form = $('#goal')
+  const raise = $('#raise')
+  let saving = false
   $('.step').onclick = (e) => {
     if (!e.target.matches('button')) return
     if (e.target.textContent === '+') amount.stepUp()
     else amount.stepDown()
     amount.oninput()
   }
-  $('#goal').onsubmit = (e) => {
+  form.onsubmit = (e) => {
     e.preventDefault()
+    if (saving) return
     amount.blur()
     const target_count = Number(amount.value)
+    if (!Number.isInteger(target_count) || target_count < 0) {
+      toast('Enter a whole number target.')
+      return
+    }
+    saving = true
+    raise.disabled = true
     run(async () => {
-      const result = await api('/admin/target', 'PUT', { target_count })
-      let s = await api('/admin/stats')
-      for (
-        let i = 0;
-        result.webhook === 'queued' &&
-        s.last_webhook_delivery?.delivery_id !== result.delivery_id &&
-        i < 22;
-        i++
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 500))
-        s = await api('/admin/stats')
+      try {
+        const result = await api('/admin/target', 'PUT', { target_count })
+        let s = await api('/admin/stats')
+        for (
+          let i = 0;
+          result.webhook === 'queued' &&
+          !deliverySettled(s.last_webhook_delivery, result.delivery_id) &&
+          i < 30;
+          i++
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 500))
+          s = await api('/admin/stats')
+        }
+        update(s)
+        const latest = s.last_webhook_delivery
+        const label =
+          result.webhook === 'unchanged'
+            ? 'No webhook needed'
+            : deliverySettled(latest, result.delivery_id)
+              ? 'Webhook ' + webhookStatus(latest).toLowerCase()
+              : 'Webhook queued'
+        toast(`Target saved. ${label}.`, 5000)
+      } finally {
+        saving = false
+        raise.disabled = false
+        amount.oninput()
       }
-      update(s)
-      const latest = s.last_webhook_delivery
-      const label =
-        result.webhook === 'unchanged'
-          ? 'No webhook needed'
-          : latest?.delivery_id === result.delivery_id
-            ? 'Webhook ' + status(latest).toLowerCase()
-            : 'Webhook queued'
-      toast(`Target saved. ${label}.`, 5000)
     })
   }
   for (const id of ['import', 'tag']) {

@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import re
+import threading
 import time
 
 import numpy as np
@@ -59,6 +60,11 @@ def test_auth(client):
         "/api/me",
         headers={"Origin": "capacitor://localhost", "Access-Control-Request-Method": "GET"},
     ).is_success
+    local = client.options(
+        "/api/admin/stats",
+        headers={"Origin": "http://127.0.0.1:4173", "Access-Control-Request-Method": "GET"},
+    )
+    assert local.is_success and local.headers.get("access-control-allow-origin") == "http://127.0.0.1:4173"
 
 
 def test_reader(client, fixture_url):
@@ -165,9 +171,26 @@ def test_clean():
 
 def test_webhook(client, monkeypatch):
     path = "/api/admin/target"
-    assert client.put(path, json={"target_count": 5}).json()["webhook"] == "skipped"
-    assert client.get("/api/admin/stats").json()["last_webhook_delivery"]["error"] == "skipped"
+    status = discovery.status()
+    assert status["article_count"] == 0 and status["target_count"] == 0 and status["needed"] == 0
+    assert "last_webhook_delivery" not in status
+
+    skipped = client.put(path, json={"target_count": 5}).json()
+    assert skipped == {"target_count": 5, "webhook": "skipped", "delivery_id": skipped["delivery_id"]}
+    stats = client.get("/api/admin/stats").json()
+    assert stats["needed"] == 5 and stats["target_count"] == 5
+    last = stats["last_webhook_delivery"]
+    assert last["error"] == "skipped" and last["pending"] is False and last["attempt_count"] == 1
+    assert last["delivery_id"] == skipped["delivery_id"]
+
+    # Same-value and lower edits must not create another delivery (no webhook spam).
+    assert client.put(path, json={"target_count": 5}).json()["webhook"] == "unchanged"
     assert client.put(path, json={"target_count": 4}).json()["webhook"] == "unchanged"
+    with db() as c:
+        assert one(c, "SELECT count(*) n FROM webhook_deliveries")["n"] == 1
+    assert client.get("/api/admin/stats").json()["target_count"] == 4
+    assert discovery.status()["needed"] == 4
+
     monkeypatch.setenv("GROKBOT_WEBHOOK_URL", "http://localhost:8790")
     attempts = []
 
@@ -197,19 +220,48 @@ def test_webhook(client, monkeypatch):
             secret(),
         )
         attempts.append(json.loads(content))
+        # Fail the first three attempts so stats stay pending until the final success.
         return httpx.Response(204 if len(attempts) == 4 else 500)
 
     monkeypatch.setattr(webhooks.httpx, "post", fake)
     pause = time.sleep
-    monkeypatch.setattr(webhooks.time, "sleep", lambda n: None)
-    assert client.put(path, json={"target_count": 7}).json()["webhook"] == "queued"
+    sleeps = []
+    after_first_failure = threading.Event()
+    continue_retries = threading.Event()
+
+    def paced_sleep(n):
+        sleeps.append(n)
+        # Pause after the first failed attempt so stats can observe pending=True.
+        if len(sleeps) == 1:
+            after_first_failure.set()
+            assert continue_retries.wait(timeout=5)
+
+    monkeypatch.setattr(webhooks.time, "sleep", paced_sleep)
+    queued = client.put(path, json={"target_count": 7}).json()
+    assert queued["webhook"] == "queued" and queued["delivery_id"]
+    assert after_first_failure.wait(timeout=5)
+    pending = client.get("/api/admin/stats").json()["last_webhook_delivery"]
+    assert pending["delivery_id"] == queued["delivery_id"]
+    assert pending["ok"] is False and pending["pending"] is True and pending["attempt_count"] == 1
+    continue_retries.set()
     for _ in range(100):
-        if client.get("/api/admin/stats").json()["last_webhook_delivery"]["ok"]:
+        last = client.get("/api/admin/stats").json()["last_webhook_delivery"]
+        if last and last["ok"] and last["delivery_id"] == queued["delivery_id"]:
             break
         pause(0.02)
+    last = client.get("/api/admin/stats").json()["last_webhook_delivery"]
+    assert last["ok"] and last["pending"] is False and last["attempt_count"] == 4
+    assert sleeps == [1, 2, 4]
     assert (
         len(attempts) == 4 and attempts[0] == attempts[-1] and attempts[0]["previous_target"] == 4
     )
+    assert attempts[0]["delivery_id"] == queued["delivery_id"]
+    assert attempts[0]["needed"] == 7
+    # One skipped delivery + four attempts for the queued raise.
+    with db() as c:
+        assert one(c, "SELECT count(*) n FROM webhook_deliveries")["n"] == 5
+    # Raising again to the same target must not enqueue another webhook.
+    assert client.put(path, json={"target_count": 7}).json()["webhook"] == "unchanged"
     with db() as c:
         assert one(c, "SELECT count(*) n FROM webhook_deliveries")["n"] == 5
 

@@ -11,7 +11,10 @@ import httpx
 from psycopg.types.json import Jsonb
 
 from .config import BASE, secret
-from .db import db, one
+from .db import all_rows, db, one
+
+# Initial try plus three retries after 1s, 2s and 4s (see deliver).
+MAX_ATTEMPTS = 4
 
 
 def signature(timestamp, body, key):
@@ -50,9 +53,35 @@ def record(payload, code, ok, error):
         )
 
 
+def last_delivery(c):
+    """Summarize the newest delivery_id: prefer success, expose retry pending state."""
+    latest = one(
+        c,
+        """SELECT payload->>'delivery_id' delivery_id FROM webhook_deliveries
+           ORDER BY id DESC LIMIT 1""",
+    )
+    if not latest or not latest["delivery_id"]:
+        return None
+    rows = all_rows(
+        c,
+        """SELECT id,event,status_code,ok,error,created_at,
+                  payload->>'delivery_id' delivery_id
+           FROM webhook_deliveries WHERE payload->>'delivery_id'=%s ORDER BY id""",
+        (latest["delivery_id"],),
+    )
+    if not rows:
+        return None
+    chosen = next((row for row in rows if row["ok"]), rows[-1])
+    attempts = len(rows)
+    pending = (
+        not chosen["ok"] and chosen["error"] != "skipped" and attempts < MAX_ATTEMPTS
+    )
+    return {**chosen, "attempt_count": attempts, "pending": pending}
+
+
 def deliver(url, payload):
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-    for attempt in range(4):
+    for attempt in range(MAX_ATTEMPTS):
         if attempt:
             time.sleep(2 ** (attempt - 1))
         try:
@@ -77,8 +106,16 @@ def deliver(url, payload):
 
 
 def set_target(target, background):
+    """Persist target_count. Queue at most one signed webhook per qualifying raise.
+
+    A raise qualifies only when the new target exceeds both the previous target and the
+    live article count. Same-value and lower edits update the setting without a delivery,
+    so repeated saves cannot spam Grok Bot.
+    """
     with db() as c:
-        previous = one(c, "SELECT value FROM settings WHERE key='target_count' FOR UPDATE")["value"]
+        previous = int(
+            one(c, "SELECT value FROM settings WHERE key='target_count' FOR UPDATE")["value"]
+        )
         current = one(c, "SELECT count(*) n FROM articles")["n"]
         c.execute(
             "UPDATE settings SET value=to_jsonb(%s::integer) WHERE key='target_count'", (target,)

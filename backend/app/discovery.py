@@ -2,6 +2,7 @@ from uuid import uuid4
 
 from .db import all_rows, db, one
 from .library import CARD, TAGS, check_limit, require, tag_ids
+from .webhooks import last_delivery
 
 
 def status(admin=False):
@@ -15,13 +16,10 @@ def status(admin=False):
             (SELECT count(*) FROM tag_backfill_queue WHERE status='pending') backfill_pending,
             (SELECT count(*) FROM users) users,(SELECT count(*) FROM tags) tags_count FROM articles""",
         )
+        stats["target_count"] = int(stats["target_count"])
         stats["needed"] = max(0, stats["target_count"] - stats["article_count"])
         if admin:
-            stats["last_webhook_delivery"] = one(
-                c,
-                """SELECT id,event,status_code,ok,error,created_at,
-              payload->>'delivery_id' delivery_id FROM webhook_deliveries ORDER BY id DESC LIMIT 1""",
-            )
+            stats["last_webhook_delivery"] = last_delivery(c)
         return stats
 
 
