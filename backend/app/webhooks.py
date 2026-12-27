@@ -15,17 +15,27 @@ from .db import db, one
 
 
 def signature(timestamp, body, key):
+    """Lowercase hex HMAC-SHA256(key, "<timestamp>.<raw body bytes>")."""
     message = timestamp.encode("ascii") + b"." + body
-    return "sha256=" + hmac.new(key.encode(), message, hashlib.sha256).hexdigest()
+    return hmac.new(key.encode(), message, hashlib.sha256).hexdigest()
+
+
+def signature_header(timestamp, body, key):
+    """Value of X-MTIS-Signature: t=<unix seconds>,v1=<hex digest>."""
+    return f"t={timestamp},v1={signature(timestamp, body, key)}"
+
+
+def parse_signature_header(value):
+    parts = dict(p.split("=", 1) for p in (value or "").split(",") if "=" in p)
+    return parts.get("t", ""), parts.get("v1", "")
 
 
 def signed_headers(payload, body, key):
     timestamp = str(int(time.time()))
     return {
         "Content-Type": "application/json",
-        "Authorization": "Bearer " + key,
         "X-MTIS-Timestamp": timestamp,
-        "X-MTIS-Signature": signature(timestamp, body, key),
+        "X-MTIS-Signature": signature_header(timestamp, body, key),
         "X-MTIS-Event": payload["event"],
         "X-MTIS-Delivery": payload["delivery_id"],
     }
