@@ -1,9 +1,8 @@
 import { api } from './config.js'
 import { deliverySettled, raiseLabel, webhookStatus } from './admin-logic.js'
 import { $, escapeText as esc, loading, run, toast } from './ui.js'
-import { rowHeight, visibleRange } from './window.js'
 
-const page = $('#admin')
+const page = $('#add-controls')
 
 function update(s) {
   $('#total').textContent = 'Total articles: ' + s.article_count
@@ -19,25 +18,48 @@ function update(s) {
   sync()
 }
 
-export async function admin() {
+export async function addControls(isAdmin) {
   page.innerHTML = loading
-  const stats = await api('/admin/stats')
-  page.innerHTML = `<h1>Admin</h1><section class="summary">
+  const stats = isAdmin ? await api('/admin/stats') : null
+  page.innerHTML = `<form id="import" class="import-url">
+    <input type="url" name="url" required placeholder="https://" aria-label="Article URL">
+    <button class="primary">Add article</button><output></output></form>
+    ${isAdmin ? `<details><summary>Target and stats</summary><section class="summary">
     <h2 id="total"></h2><strong id="target"></strong>
     <form id="goal"><div class="step">
       <button type="button" aria-label="Decrease target">−</button>
       <input id="amount" type="number" inputmode="numeric" required min="0" max="2147483647" aria-label="Target count">
       <button type="button" aria-label="Increase target">+</button>
-    </div><button id="raise" class="primary" type="submit">Raise target</button></form>
-    <div id="stats"></div></section>
-    <details><summary>Add article by URL</summary>
-      <form id="import"><input type="url" name="url" required placeholder="https://" aria-label="Article URL"><button class="primary">Add article</button><output></output></form>
-    </details>
+    </div><button id="raise" class="primary" type="submit">Save target</button></form><div id="stats"></div>
+    </section></details>
     <details><summary>Create tag</summary>
       <form id="tag"><input name="name" placeholder="Name" aria-label="Name" required maxlength="100">
       <textarea name="description" placeholder="Description" aria-label="Description" required></textarea>
-      <button class="primary">Create tag</button><output></output></form></details>
-    <h2>All articles</h2><div id="library"><div></div></div>`
+      <button class="primary">Create tag</button><output></output></form></details>` : ''}`
+  const importer = $('#import')
+  importer.onsubmit = (event) => {
+    event.preventDefault()
+    const url = importer.url.value
+    const button = $('button', importer)
+    const output = $('output', importer)
+    run(async () => {
+      button.disabled = true
+      output.textContent = 'Adding…'
+      try {
+        const res = await api('/articles', 'POST', { url })
+        output.textContent = res.skipped === 'removed_by_user' ? 'You removed this article earlier.' :
+          (res.added_to_collection ? 'Added ' : 'Already saved. ') + res.title
+        if (res.added_to_collection) {
+          document.dispatchEvent(new CustomEvent('collectionchange', { detail: { added: true } }))
+        }
+        importer.reset()
+        if (stats) update(await api('/admin/stats'))
+      } finally {
+        button.disabled = false
+      }
+    })
+  }
+  if (!stats) return
   update(stats)
   const amount = $('#amount')
   const form = $('#goal')
@@ -90,90 +112,27 @@ export async function admin() {
       }
     })
   }
-  for (const id of ['import', 'tag']) {
-    const form = $('#' + id)
-    form.onsubmit = (e) => {
-      e.preventDefault()
-      const body = Object.fromEntries(new FormData(form))
-      if (id === 'tag')
-        body.slug = body.name
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '')
-      const button = $('button', form),
-        output = $('output', form)
-      run(async () => {
-        button.disabled = true
-        output.textContent = 'Working…'
-        try {
-          const res = await api(id === 'tag' ? '/admin/tags' : '/admin/articles', 'POST', body)
-          output.textContent = res.backfill
-            ? `Added to ${res.backfill.auto_attached} articles. ${res.backfill.queued} queued for review.`
-            : (res.created ? 'Added ' : 'Already saved. ') + res.title
-          form.reset()
-          update(await api('/admin/stats'))
-          if (res.created) library()
-        } catch (e) {
-          output.textContent = ''
-          throw e
-        } finally {
-          button.disabled = false
-        }
-      })
-    }
+  const tag = $('#tag')
+  tag.onsubmit = (e) => {
+    e.preventDefault()
+    const body = Object.fromEntries(new FormData(tag))
+    body.slug = body.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    const button = $('button', tag)
+    const output = $('output', tag)
+    run(async () => {
+      button.disabled = true
+      try {
+        const res = await api('/admin/tags', 'POST', body)
+        output.textContent = `Tagged ${res.backfill.auto_attached} articles. ${res.backfill.queued} queued for review.`
+        tag.reset()
+        update(await api('/admin/stats'))
+      } finally {
+        button.disabled = false
+      }
+    })
   }
-  library()
 }
 
-function library() {
-  const box = $('#library'),
-    list = document.createElement('div')
-  box.replaceChildren(list)
-  box.scrollTop = 0
-  let items = [],
-    cursor = null,
-    busy = false,
-    more = true,
-    prev = '',
-    scheduled = false
-  const fetchPage = async () => {
-    if (busy || !more || !list.isConnected) return
-    busy = true
-    try {
-      const data = await api('/admin/articles?limit=100' + (cursor ? '&cursor=' + cursor : ''))
-      items.push(...data.items)
-      cursor = data.next_cursor
-      more = cursor != null
-      list.style.height = items.length * rowHeight + 'px'
-      if (!items.length) list.textContent = 'No articles yet.'
-    } finally {
-      busy = false
-    }
-    draw()
-  }
-  function draw() {
-    scheduled = false
-    if (!list.isConnected) return
-    const [first, end] = visibleRange(box.scrollTop, box.clientHeight, items.length)
-    if (prev !== first + ':' + end) {
-      prev = first + ':' + end
-      list.innerHTML = items
-        .slice(first, end)
-        .map(
-          (
-            a,
-            i,
-          ) => `<button data-id="${a.id}" style="height:${rowHeight}px;transform:translateY(${(first + i) * rowHeight}px)">
-        <small>${esc(a.source_domain)} · ${a.reading_minutes} min</small>
-        <b>${esc(a.title)}</b></button>`,
-        )
-        .join('')
-    }
-    if (more && !busy && end + 25 >= items.length) run(fetchPage)
-  }
-  box.onscroll = () => {
-    if (!scheduled) requestAnimationFrame(draw)
-    scheduled = true
-  }
-  run(fetchPage)
+export async function refreshAddStats() {
+  if (!page.hidden && $('#stats')) update(await api('/admin/stats'))
 }

@@ -24,18 +24,28 @@
       <div id="progress"></div>
     </header>
     <aside id="error" role="alert" hidden><span></span><button>Retry</button></aside>
+    <div id="read-controls" hidden></div>
+    <div id="add-controls" hidden></div>
     <main>
       <section id="welcome"><div class="skeleton"></div></section>
       <section id="read" hidden><article></article></section>
       <section id="recent" class="page" hidden></section>
       <section id="profile" class="page" hidden></section>
-      <section id="admin" class="page" hidden></section>
+      <section id="library-list" class="page" hidden></section>
+      <section id="chat" hidden></section>
       <section id="find" class="page" hidden></section>
     </main>
     <div id="tools" hidden></div>
     <nav aria-label="Main" hidden></nav>
     <button id="selection" aria-label="Highlight" hidden>Highlight</button>
     <div id="notice" role="status" hidden></div>
+    <dialog id="comment-dialog">
+      <form method="dialog">
+        <h2>Why?</h2>
+        <label>Reaction comment<textarea name="comment" maxlength="2000"></textarea></label>
+        <button value="save" class="primary">Save</button><button value="cancel">Cancel</button>
+      </form>
+    </dialog>
     <dialog id="sheet">
       <form method="dialog">
         <h2></h2>

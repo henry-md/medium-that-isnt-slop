@@ -16,7 +16,7 @@ export function shouldArmSwipe(dx, dy, armed) {
 }
 
 export function shouldCommitSwipe(dx, elapsedMs, canGoBack) {
-  if (!(dx > 0 || canGoBack)) return false
+  if (!(dx < 0 || canGoBack)) return false
   const speed = Math.abs(dx) / Math.max(1, elapsedMs)
   return (
     Math.abs(dx) > SWIPE_COMMIT_PX ||

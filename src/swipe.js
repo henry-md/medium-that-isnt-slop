@@ -11,8 +11,8 @@ export function shouldAdvance(dx, elapsedMs, canGoBack) {
   const distance = Math.abs(dx)
   const flick = distance > 35 && distance / Math.max(1, elapsedMs) > 0.5
   if (!(distance > 80 || flick)) return false
-  // Right swipe (finger left→right, dx > 0) advances; left restores history.
-  return dx > 0 || canGoBack
+  // A left swipe advances. A right swipe restores history.
+  return dx < 0 || canGoBack
 }
 
 /** Drop a stale prefetch unless the opened story is that prefetched next pick. */
@@ -29,5 +29,5 @@ export function resolveForwardPick(currentId, candidate, fallback) {
 }
 
 export function transitionDirection(goingBack) {
-  return goingBack ? -1 : 1
+  return goingBack ? 1 : -1
 }
