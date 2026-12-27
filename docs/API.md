@@ -36,8 +36,8 @@ A card has `id`, `title`, `url`, `source_domain`, `author`, `image_url`, `publis
 | --- | --- |
 | GET `/admin/articles?limit=50&cursor=123` | Returns `items` and `next_cursor`. Omit cursor for the first page. Stop at null. |
 | POST `/admin/articles` | Send `{"url":"https://www.paulgraham.com/greatwork.html"}`. Returns `article_id`, `created`, `title`, `tags` and `word_count`. A duplicate returns its metadata with `created=false`. |
-| GET `/admin/stats` | Article count, target, needed count, untagged and review counts, pending backfills, user and tag counts and `last_webhook_delivery` or null. |
-| PUT `/admin/target` | Send `{"target_count":50}`. Returns the nonnegative target and `webhook` as `queued`, `skipped` or `unchanged`. A qualifying raise includes `delivery_id`. Match it against the latest stats entry to check the result. |
+| GET `/admin/stats` | Article count, target, needed count, untagged and review counts, pending backfills, user and tag counts and `last_webhook_delivery` or null. The delivery summary is keyed by `delivery_id` (preferring a successful attempt), with `attempt_count` and `pending` so the admin UI can wait through retries instead of flashing Failed. |
+| PUT `/admin/target` | Send `{"target_count":50}`. Returns the nonnegative target and `webhook` as `queued`, `skipped` or `unchanged`. A qualifying raise includes `delivery_id`. Match it against the latest stats entry to check the result. Same-value and lower edits return `unchanged` and do not create a delivery. |
 | POST `/admin/tags` | Send `slug`, `name` and `description`. Use lowercase alphanumeric words separated by hyphens. Returns `tag` and `backfill` with `auto_attached` and `queued`. |
 
 Successful responses use 200. Errors use `detail`. Expect 401 for invalid credentials or expired codes, 403 for restricted actions, 404 for a missing record, 409 when pairing is required and 422 for invalid fields or unreadable articles. FastAPI exposes the request schemas at `/openapi.json`.
