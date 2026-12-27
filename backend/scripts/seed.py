@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+
 from app.config import ROOT
 from app.db import database, db, one
 from app.library import add_article

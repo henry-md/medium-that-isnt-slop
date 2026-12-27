@@ -2,8 +2,10 @@ import hashlib
 import os
 import re
 from threading import Lock
+
 import numpy as np
-from .config import ROOT, MODEL
+
+from .config import MODEL, ROOT
 
 _lock = Lock()
 _model = None
