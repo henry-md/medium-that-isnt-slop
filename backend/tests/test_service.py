@@ -163,15 +163,172 @@ def test_clean():
         scraper.canonical("HTTPS://Example.Org:443/a/?utm_source=x&k=2#part")
         == "https://example.org/a?k=2"
     )
+    assert scraper.canonical("https://www.Example.org/story/") == "https://example.org/story"
+    assert scraper.identity_urls("https://www.example.org/story") == [
+        "https://example.org/story",
+        "https://www.example.org/story",
+    ]
     with pytest.raises(ValueError):
         scraper.download("http://127.0.0.1/")
     with pytest.raises(ValueError):
         scraper.prepare("https://example.org/", title="Test", content_text="Too short")
+    with pytest.raises(ValueError, match="bot challenge"):
+        scraper.prepare(
+            "https://example.org/blocked",
+            title="Checking your browser...",
+            content_text=("word " * 200),
+        )
     clean, _ = scraper.clean(
         '<script>alert(1)</script><img src="/a" onerror="bad"><a href="javascript:bad">go</a>',
         "https://example.org",
     )
     assert "bad" not in clean and "alert" not in clean and 'src="https://example.org/a"' in clean
+
+
+def test_end_matter_and_authors():
+    body = "".join(f"<p>{'science discovery ' * 20}</p>" for _ in range(8))
+    aeon = (
+        body
+        + "<p>To read more on such topics, visit</p><p>Psyche</p>"
+        + "<p>, a digital magazine from Aeon that illuminates the human condition.</p>"
+    )
+    _, plain = scraper.clean(
+        aeon,
+        "https://aeon.co/essays/x",
+        {"title": "Essay", "base": "https://aeon.co/essays/x"},
+    )
+    assert (
+        "science discovery" in plain and "Psyche" not in plain and "digital magazine" not in plain
+    )
+
+    owid = (
+        body
+        + "<p>Cite this work</p>"
+        + "<p>Our articles and data visualizations rely on work from many people.</p>"
+        + "<p>BibTeX citation</p><p>@article{owid-x}</p>"
+        + "<p>Reuse this work freely</p><p>All visualizations, data, and articles produced by Our World in Data are open.</p>"
+    )
+    _, plain = scraper.clean(
+        owid,
+        "https://ourworldindata.org/x",
+        {"title": "Growth", "base": "https://ourworldindata.org/x"},
+    )
+    assert "science discovery" in plain
+    assert (
+        "Cite this work" not in plain and "BibTeX" not in plain and "Reuse this work" not in plain
+    )
+
+    blog = (
+        body
+        + "<p>You can subscribe to my blog in a feed reader or via email.</p><p>More recent articles</p><p>Other post</p>"
+    )
+    _, plain = scraper.clean(
+        blog,
+        "https://simonwillison.net/x",
+        {"title": "Year", "base": "https://simonwillison.net/x"},
+    )
+    assert (
+        "science discovery" in plain
+        and "subscribe to my blog" not in plain
+        and "Other post" not in plain
+    )
+
+    from lxml import html as lhtml
+
+    tree = lhtml.fromstring(
+        """<html><head>
+        <script type="application/ld+json">{"@type":"Article","author":{"@type":"Person","name":"Ada Lovelace"}}</script>
+        </head><body></body></html>"""
+    )
+    assert scraper.author_from_html(tree) == "Ada Lovelace"
+    byline = lhtml.fromstring(
+        """<html><body>
+        <a href="/author/a/"><bdi>Yagiz Nizipli</bdi></a>
+        <a href="/author/b/"><bdi>James M Snell</bdi></a>
+        </body></html>"""
+    )
+    assert scraper.author_from_html(byline) == "Yagiz Nizipli; James M Snell"
+    assert scraper.is_end_matter("Related articles")
+    assert scraper.is_end_matter("Cite this work")
+    assert not scraper.is_end_matter(
+        "Related work in algebraic geometry continues today with new proofs."
+    )
+
+
+def test_prepare_uses_final_url(monkeypatch):
+    words = "networking protocols routers packets " * 40
+
+    def fake_scrape(url):
+        return dict(
+            title="DNS notes",
+            author="Julia Evans",
+            published_at="2022-02-23",
+            image_url="https://jvns.ca/cover.jpg",
+            content_html="<p>" + words + "</p>",
+            site_name="jvns",
+            base="https://jvns.ca/blog/dns/",
+        )
+
+    monkeypatch.setattr(scraper, "scrape", fake_scrape)
+    article = scraper.prepare("https://www.jvns.ca/blog/dns/?utm_source=x")
+    assert article["url"] == "https://jvns.ca/blog/dns"
+    assert article["source_domain"] == "jvns.ca"
+    assert article["author"] == "Julia Evans"
+    assert article["word_count"] >= 150
+
+
+def test_www_dedup(client):
+    text = ("canonical url dedup trees forests " * 40).strip()
+    first = library.add_article(
+        "https://www.example.org/unique-story",
+        title="Unique story",
+        content_text=text,
+        tags=["science"],
+    )
+    second = library.add_article(
+        "https://example.org/unique-story",
+        title="Unique story again",
+        content_text=text,
+        tags=["science"],
+    )
+    assert first["article_id"] == second["article_id"] and not second["created"]
+
+
+def test_rescrape_refreshes_metadata(client, monkeypatch):
+    text = ("rescrape metadata refresh body " * 40).strip()
+    created = library.add_article(
+        "https://example.org/rescrape-me",
+        title="Old title",
+        author="Old Author",
+        content_text=text,
+        image_url="https://example.org/old.jpg",
+        tags=["science"],
+    )
+    aid = created["article_id"]
+
+    def fake_prepare(url, **provided):
+        return dict(
+            url="https://example.org/rescrape-me",
+            source_domain="example.org",
+            title="New title",
+            author="New Author",
+            published_at=None,
+            image_url="https://example.org/new.jpg",
+            excerpt="New excerpt from cleaner body…",
+            content_html="<p>" + text + " extra</p>",
+            content_text=text + " extra",
+            word_count=len((text + " extra").split()),
+            reading_minutes=2,
+        )
+
+    monkeypatch.setattr(library, "prepare", fake_prepare)
+    result = library.rescrape(aid)
+    assert result["changed"] and result["reembedded"]
+    detail = library.detail(aid, include_content=True)
+    assert detail["title"] == "New title"
+    assert detail["author"] == "New Author"
+    assert detail["image_url"] == "https://example.org/new.jpg"
+    assert detail["content_text"].endswith("extra")
 
 
 def test_webhook(client, monkeypatch):
