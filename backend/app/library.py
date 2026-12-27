@@ -2,7 +2,7 @@ import re
 
 from .db import all_rows, db, one
 from .embeddings import embed
-from .scraper import canonical, prepare
+from .scraper import identity_urls, prepare
 
 CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a.reading_minutes,a.word_count,a.tag_status"
 TAGS = """ARRAY(SELECT t.slug FROM article_tags x JOIN tags t ON x.tag_id=t.id
@@ -62,8 +62,9 @@ def set_article_tags(article_id, tags, confidence=None):
 def summary(c, url, created=False):
     return one(
         c,
-        f"SELECT a.id article_id,a.title,a.word_count,{TAGS},%s::boolean created FROM articles a WHERE a.url=%s",
-        (created, url),
+        f"""SELECT a.id article_id,a.title,a.word_count,{TAGS},%s::boolean created FROM articles a
+            WHERE a.url=ANY(%s) ORDER BY a.id LIMIT 1""",
+        (created, identity_urls(url)),
     )
 
 
@@ -72,25 +73,47 @@ def embedding_text(a):
 
 
 def rescrape(article_id):
-    """Re-scrape an article's source and refresh its content and embedding.
+    """Re-scrape an article's source and refresh content, metadata and embedding.
 
-    Keeps the id, tags, reactions, views and queue entries. Returns what changed."""
+    Keeps the id, URL, tags, reactions, views and queue entries. Returns what changed."""
     with db() as c:
-        row = require(one(c, "SELECT id,url,content_text,excerpt,title FROM articles WHERE id=%s", (article_id,)))
+        row = require(
+            one(
+                c,
+                """SELECT id,url,content_text,excerpt,title,author,published_at,image_url
+                   FROM articles WHERE id=%s""",
+                (article_id,),
+            )
+        )
     a = prepare(row["url"])
     text_changed = a["content_text"] != row["content_text"]
-    embed_changed = embedding_text(a) != embedding_text({**row, "content_text": row["content_text"]})
-    if not text_changed and not embed_changed:
+    meta_changed = any(
+        a[k] != row[k] for k in ("title", "author", "published_at", "image_url", "excerpt")
+    )
+    embed_changed = embedding_text(a) != embedding_text(
+        {
+            **row,
+            "content_text": row["content_text"],
+            "excerpt": row["excerpt"],
+            "title": row["title"],
+        }
+    )
+    if not text_changed and not meta_changed and not embed_changed:
         return {"article_id": article_id, "changed": False, "reembedded": False}
     vec = embed(embedding_text(a)) if embed_changed else None
     with db() as c:
         c.execute(
-            """UPDATE articles SET content_html=%(content_html)s, content_text=%(content_text)s,
+            """UPDATE articles SET title=%(title)s, author=%(author)s, published_at=%(published_at)s,
+               image_url=%(image_url)s, content_html=%(content_html)s, content_text=%(content_text)s,
                excerpt=%(excerpt)s, word_count=%(word_count)s, reading_minutes=%(reading_minutes)s,
                embedding=coalesce(%(embedding)s, embedding), scraped_at=now() WHERE id=%(id)s""",
             {**a, "embedding": vec, "id": article_id},
         )
-    return {"article_id": article_id, "changed": text_changed, "reembedded": vec is not None}
+    return {
+        "article_id": article_id,
+        "changed": text_changed or meta_changed,
+        "reembedded": vec is not None,
+    }
 
 
 def ids_for_domain(domain):
@@ -101,7 +124,9 @@ def ids_for_domain(domain):
 def delete_articles(ids):
     """Delete articles; tag links, queue entries, reactions, highlights and views cascade."""
     with db() as c:
-        rows = c.execute("DELETE FROM articles WHERE id = ANY(%s) RETURNING id,title", (list(ids),)).fetchall()
+        rows = c.execute(
+            "DELETE FROM articles WHERE id = ANY(%s) RETURNING id,title", (list(ids),)
+        ).fetchall()
     return [dict(r) if not isinstance(r, tuple) else {"id": r[0], "title": r[1]} for r in rows]
 
 
@@ -111,31 +136,39 @@ def merge_tag(src, dst, name=None):
         s_row = require(one(c, "SELECT id FROM tags WHERE slug=%s", (src,)))
         d_row = one(c, "SELECT id FROM tags WHERE slug=%s", (dst,))
         if not d_row:
-            c.execute("UPDATE tags SET slug=%s, name=coalesce(%s,name) WHERE id=%s", (dst, name, s_row["id"]))
+            c.execute(
+                "UPDATE tags SET slug=%s, name=coalesce(%s,name) WHERE id=%s",
+                (dst, name, s_row["id"]),
+            )
             return {"renamed": True, "slug": dst}
         sid, did = s_row["id"], d_row["id"]
         c.execute(
             """INSERT INTO article_tags(article_id,tag_id,confidence,source)
                SELECT article_id,%s,confidence,source FROM article_tags WHERE tag_id=%s
-               ON CONFLICT DO NOTHING""", (did, sid))
+               ON CONFLICT DO NOTHING""",
+            (did, sid),
+        )
         c.execute(
             """INSERT INTO user_liked_tags(user_id,tag_id,weight,reason,updated_at)
                SELECT user_id,%s,weight,reason,updated_at FROM user_liked_tags WHERE tag_id=%s
-               ON CONFLICT DO NOTHING""", (did, sid))
+               ON CONFLICT DO NOTHING""",
+            (did, sid),
+        )
         c.execute("UPDATE tag_backfill_queue SET tag_id=%s WHERE tag_id=%s", (did, sid))
         c.execute("DELETE FROM tags WHERE id=%s", (sid,))
         return {"renamed": False, "merged_into": dst}
 
 
 def add_article(url, *, tags=None, added_by="agent", **content):
-    key = canonical(url)
     with db() as c:
-        if result := summary(c, key):
+        if result := summary(c, url):
             return result
     a = prepare(url, **content)
     vec = embed(embedding_text(a))
     with db() as c:
         c.execute("SELECT pg_advisory_xact_lock_shared(578788)")
+        if result := summary(c, a["url"]):
+            return result
         row = one(
             c,
             """INSERT INTO articles(url,source_domain,title,author,published_at,image_url,excerpt,content_html,
@@ -157,7 +190,7 @@ def add_article(url, *, tags=None, added_by="agent", **content):
                     (vec, aid),
                 )
                 c.execute("UPDATE articles SET tag_status='needs_review' WHERE id=%s", (aid,))
-        return summary(c, key, bool(row))
+        return summary(c, a["url"], bool(row))
 
 
 def create_tag(slug, name, description):
