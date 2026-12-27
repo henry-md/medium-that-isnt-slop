@@ -172,7 +172,7 @@ def scrape(url):
     )
     if meta.author and "quantamagazine.org" in base:
         meta.author = re.sub(
-            r" (January|February|March|April|May|June|July|August|September|October|November|December)$",
+            r" (January|February|March|April|May|June|July|August|September|October|November|December)(?: [0-9]{1,2})?$",
             "",
             meta.author,
         )

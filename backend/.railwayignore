@@ -1,0 +1,11 @@
+.logs/
+.models/
+.venv/
+.env*
+.pytest_cache/
+.ruff_cache/
+**/__pycache__/
+*.pem
+*.p8
+*.key
+*secret*
