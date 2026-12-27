@@ -73,8 +73,10 @@ The latency command prints IDs, stages and timings. Use `--message-id` to inspec
 
 ## Callback regressions
 
-From the repository root, run the raw HTTP, repeat-reply, database vector and preview tests with:
+From the repository root, run the raw HTTP, repeat-reply, database vector and preview regressions.
 
     cd backend && uv run pytest -q tests/test_chat_followups.py
 
 Callbacks accept a top-level JSON object with `Content-Type: application/json`. Use the chat and message UUIDs from the webhook. Their full decimal integer values are also accepted. Callback text can be sent as `text`, `reply` or `message`. Stage names ignore case. The server logs a fixed validation reason for a callback 422, without logging the body or authorization header. A second successful reply POST returns `already_replied:true` and leaves the original reply and cards intact.
+
+To find callback validation warnings in Railway, run `railway logs --service backend --lines 30 --filter '"Chat callback rejected"'`. For an author run, filter on its message ID and look for successful `discover_author_articles` and `display_articles_in_chat` entries. The entries record tool names and the message ID.
