@@ -1,9 +1,11 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 
 import anyio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.errors import ForeignKeyViolation
 from starlette.datastructures import Headers
@@ -19,14 +21,27 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 mcp_app = mcp.streamable_http_app()
 
 
+async def _warm_embeddings():
+    if os.getenv("EMBED_FAKE") == "1":
+        return
+    try:
+        from .embeddings import load_model
+
+        await anyio.to_thread.run_sync(load_model)
+    except Exception:
+        logging.exception("embedding warmup failed")
+
+
 @asynccontextmanager
 async def lifespan(app):
     secret()
     context = database()
     await anyio.to_thread.run_sync(context.__enter__)
     try:
-        async with mcp.session_manager.run():
-            yield
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_warm_embeddings)
+            async with mcp.session_manager.run():
+                yield
     finally:
         await anyio.to_thread.run_sync(context.__exit__, None, None, None)
 
@@ -40,6 +55,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Outermost: compress article JSON (~20KB → ~0.6KB) for mobile networks.
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.include_router(router)
 
 
