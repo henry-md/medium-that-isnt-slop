@@ -324,7 +324,7 @@ def test_rescrape_refreshes_metadata(client, monkeypatch):
     monkeypatch.setattr(library, "prepare", fake_prepare)
     result = library.rescrape(aid)
     assert result["changed"] and result["reembedded"]
-    detail = library.detail(aid, include_content=True)
+    detail = library.detail(aid, include_content=True, include_text=True)
     assert detail["title"] == "New title"
     assert detail["author"] == "New Author"
     assert detail["image_url"] == "https://example.org/new.jpg"

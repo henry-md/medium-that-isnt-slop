@@ -397,20 +397,23 @@ def search(query, limit=10, exclude=None):
                 ORDER BY a.embedding <=> %s LIMIT %s""",
                 (vec, vec, limit),
             )
-        # Subquery without ORDER BY/LIMIT so the planner cannot use an HNSW ordered
-        # scan that filters after LIMIT and returns fewer than `limit` rows.
+        # MATERIALIZED fences the filter so the planner cannot flatten into an HNSW
+        # ordered scan that applies WHERE after LIMIT and underfills the result set.
         return all_rows(
             c,
-            f"""SELECT id,title,url,source_domain,author,image_url,published_at,
-                       reading_minutes,word_count,tag_status,excerpt,1-dist AS similarity
-                FROM (
-                  SELECT {CARD},a.excerpt,a.embedding <=> %s AS dist FROM articles a
+            f"""WITH filtered AS MATERIALIZED (
+                  SELECT {CARD},a.excerpt,a.embedding FROM articles a
                   WHERE NOT EXISTS (
                     SELECT 1 FROM views WHERE article_id=a.id AND user_id=%s
                   )
-                ) ranked
-                ORDER BY dist LIMIT %s""",
-            (vec, exclude, limit),
+                )
+                SELECT id,title,url,source_domain,author,image_url,published_at,
+                       reading_minutes,word_count,tag_status,excerpt,
+                       1-(embedding <=> %s) AS similarity
+                FROM filtered
+                ORDER BY embedding <=> %s
+                LIMIT %s""",
+            (exclude, vec, vec, limit),
         )
 
 
