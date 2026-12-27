@@ -1,10 +1,11 @@
 import re
 
+from .collections import TASTE, attach, lock_user, primary_user
 from .db import all_rows, db, one
 from .embeddings import embed
 from .scraper import identity_urls, prepare
 
-CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a.reading_minutes,a.word_count,a.tag_status"
+CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a.reading_minutes,a.word_count,a.tag_status,a.paywalled"
 TAGS = """ARRAY(SELECT t.slug FROM article_tags x JOIN tags t ON x.tag_id=t.id
         WHERE x.article_id=a.id ORDER BY t.slug) AS tags,
         ARRAY(SELECT t.name FROM article_tags x JOIN tags t ON x.tag_id=t.id
@@ -84,9 +85,11 @@ def set_article_tags(article_id, tags, confidence=None):
 def summary(c, url, created=False):
     return one(
         c,
-        f"""SELECT a.id article_id,a.title,a.word_count,{TAGS},%s::boolean created FROM articles a
-            WHERE a.url=ANY(%s) ORDER BY a.id LIMIT 1""",
-        (created, identity_urls(url)),
+        f"""SELECT a.id article_id,a.title,a.word_count,{TAGS},%(created)s::boolean created FROM articles a
+            WHERE a.url=ANY(%(urls)s) OR a.id IN (
+                SELECT article_id FROM article_url_aliases WHERE url=ANY(%(urls)s)
+            ) ORDER BY a.id LIMIT 1""",
+        {"created": created, "urls": identity_urls(url)},
     )
 
 
@@ -198,24 +201,30 @@ def merge_tag(src, dst, name=None):
         return {"renamed": False, "merged_into": dst}
 
 
-def add_article(url, *, tags=None, added_by="agent", **content):
+def add_article(url, *, tags=None, added_by="agent", uid=None, **content):
     with db() as c:
+        uid = uid if uid is not None else primary_user(c)
         if result := summary(c, url):
-            return result
+            if uid is not None:
+                lock_user(c, uid)
+            return attach(c, uid, result, added_by)
     a = prepare(url, **content)
     vec = embed(embedding_text(a))
     with db() as c:
         c.execute("SELECT pg_advisory_xact_lock_shared(578788)")
+        if uid is not None:
+            lock_user(c, uid)
         if result := summary(c, a["url"]):
-            return result
+            save_alias(c, url, result["article_id"])
+            return attach(c, uid, result, added_by)
         row = one(
             c,
             """INSERT INTO articles(url,source_domain,title,author,published_at,image_url,excerpt,content_html,
-                  content_text,word_count,reading_minutes,embedding,added_by)
+                  content_text,word_count,reading_minutes,embedding,added_by,paywalled)
                   VALUES (%(url)s,%(source_domain)s,%(title)s,%(author)s,%(published_at)s,%(image_url)s,%(excerpt)s,
-                  %(content_html)s,%(content_text)s,%(word_count)s,%(reading_minutes)s,%(embedding)s,%(added_by)s)
+                  %(content_html)s,%(content_text)s,%(word_count)s,%(reading_minutes)s,%(embedding)s,%(added_by)s,%(paywalled)s)
                   ON CONFLICT(url) DO NOTHING RETURNING id""",
-            {**a, "embedding": vec, "added_by": added_by},
+            {"paywalled": False, **a, "embedding": vec, "added_by": added_by},
         )
         if row:
             aid = row["id"]
@@ -238,7 +247,14 @@ def add_article(url, *, tags=None, added_by="agent", **content):
                     "UPDATE articles SET tag_status=%s WHERE id=%s",
                     ("needs_review" if attached else "untagged", aid),
                 )
-        return summary(c, a["url"], bool(row))
+        result = summary(c, a["url"], bool(row))
+        save_alias(c, url, result["article_id"])
+        return attach(c, uid, result, added_by)
+
+
+def save_alias(c, url, aid):
+    c.execute("INSERT INTO article_url_aliases VALUES (%s,%s) ON CONFLICT DO NOTHING",
+              (identity_urls(url)[0], aid))
 
 
 def create_tag(slug, name, description):
@@ -364,12 +380,15 @@ def list_tags():
         )
 
 
-def list_articles(cursor=None, limit=50):
+def list_articles(cursor=None, limit=50, uid=None, *, include_tags=False):
+    membership = ("JOIN user_articles ua ON ua.article_id=a.id AND ua.user_id=%s "
+                  "AND ua.removed_at IS NULL") if uid is not None else ""
+    cols = f"{CARD},{TAGS}" if include_tags else CARD
+    args = (cursor if cursor is not None else 2**63 - 1, check_limit(limit) + 1)
     with db() as c:
         rows = all_rows(
-            c,
-            f"""SELECT {CARD} FROM articles a WHERE a.id<%s ORDER BY a.id DESC LIMIT %s""",
-            (cursor if cursor is not None else 2**63 - 1, check_limit(limit) + 1),
+            c, f"SELECT {cols} FROM articles a {membership} WHERE a.id<%s ORDER BY a.id DESC LIMIT %s",
+            (uid, *args) if uid is not None else args,
         )
         return {
             "items": rows[:limit],
@@ -377,43 +396,52 @@ def list_articles(cursor=None, limit=50):
         }
 
 
-def search(query, limit=10, exclude=None):
-    """Semantic article search via pgvector cosine distance.
-
-    Unfiltered queries use the HNSW index. When excluding a user's viewed articles,
-    results are ranked among the filtered set with an exact sort so HNSW post-filtering
-    cannot underfill LIMIT (pgvector applies WHERE after the ANN scan on older versions).
-    """
+def search(query, limit=10, exclude=None, *, uid=None, mode="semantic", scope="read", author=None):
+    """Rank within the filtered collection using an exact sort."""
     q = query.strip() if isinstance(query, str) else ""
-    if not q:
+    if not q and not author:
         raise ValueError("Enter a search term")
-    limit = check_limit(limit)
-    vec = embed(q, query=True)
+    args = {
+        "uid": uid, "exclude": exclude, "limit": check_limit(limit), "author": author,
+        "q": q, "pattern": "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
+    }
+    filters = []
+    if uid is not None:
+        filters.append("""EXISTS (SELECT 1 FROM user_articles ua WHERE ua.article_id=a.id
+                               AND ua.user_id=%(uid)s AND ua.removed_at IS NULL)""")
+    if exclude is not None:
+        filters.append("NOT EXISTS (SELECT 1 FROM views WHERE article_id=a.id AND user_id=%(exclude)s)")
+    if scope == "recent":
+        filters.append("EXISTS (SELECT 1 FROM views WHERE article_id=a.id AND user_id=%(uid)s)")
+    if author:
+        filters.append("lower(a.author)=lower(%(author)s)")
+    taste = "CASE WHEN vector_norm(center)>0 THEN 1-(embedding <=> center) ELSE 0 END"
+    if mode == "fuzzy":
+        title_author = "(title || ' ' || coalesce(author,''))"
+        matches = f"{title_author} ILIKE %(pattern)s"
+        fuzzy = f"word_similarity(lower(%(q)s),lower({title_author}))"
+        similarity = f"CASE WHEN {matches} THEN 1 ELSE {fuzzy} END"
+        threshold = f"WHERE {matches} OR (length(%(q)s)>1 AND {fuzzy}>=0.33)"
+        rank = f"similarity + 0.05*({taste})"
+    else:
+        args["vec"] = embed(q, query=True) if q else None
+        similarity = "1-(embedding <=> %(vec)s)" if q else taste
+        threshold = ""
+        rank = f"similarity + 0.12*({taste})" if q else "similarity"
+    where = " AND ".join(filters) or "true"
     with db() as c:
-        if exclude is None:
-            return all_rows(
-                c,
-                f"""SELECT {CARD},a.excerpt,1-(a.embedding <=> %s) similarity FROM articles a
-                ORDER BY a.embedding <=> %s LIMIT %s""",
-                (vec, vec, limit),
-            )
-        # MATERIALIZED fences the filter so the planner cannot flatten into an HNSW
-        # ordered scan that applies WHERE after LIMIT and underfills the result set.
         return all_rows(
             c,
-            f"""WITH filtered AS MATERIALIZED (
-                  SELECT {CARD},a.excerpt,a.embedding FROM articles a
-                  WHERE NOT EXISTS (
-                    SELECT 1 FROM views WHERE article_id=a.id AND user_id=%s
-                  )
-                )
-                SELECT id,title,url,source_domain,author,image_url,published_at,
-                       reading_minutes,word_count,tag_status,excerpt,
-                       1-(embedding <=> %s) AS similarity
-                FROM filtered
-                ORDER BY embedding <=> %s
-                LIMIT %s""",
-            (exclude, vec, vec, limit),
+            f"""WITH {TASTE}, filtered AS MATERIALIZED (
+                SELECT {CARD},{TAGS},a.excerpt,a.embedding FROM articles a WHERE {where}
+            ), scored AS (
+                SELECT filtered.*,center,{similarity} AS similarity FROM filtered CROSS JOIN taste
+                {threshold}
+            )
+            SELECT id,title,url,source_domain,author,image_url,published_at,reading_minutes,
+                   word_count,tag_status,paywalled,excerpt,tags,tag_names,similarity FROM scored
+            ORDER BY {rank} DESC NULLS LAST,id DESC LIMIT %(limit)s""",
+            args,
         )
 
 
@@ -438,8 +466,11 @@ def detail(article_id, include_content=False, uid=None, *, include_text=False):
             if include_text:
                 cols += ",content_text"
         if uid is not None:
-            cols += ",(SELECT value FROM reactions WHERE user_id=%s AND article_id=a.id) AS reaction"
-            a = require(one(c, f"{cols} FROM articles a WHERE a.id=%s", (uid, article_id)))
+            cols += ",r.value AS reaction,r.comment AS reaction_comment"
+            a = require(one(c, f"""{cols} FROM articles a
+                JOIN user_articles ua ON ua.article_id=a.id AND ua.removed_at IS NULL
+                LEFT JOIN reactions r ON r.article_id=a.id AND r.user_id=ua.user_id
+                WHERE ua.user_id=%s AND a.id=%s""", (uid, article_id)))
             a["highlights"] = highlights(c, uid, article_id)
             return a
         return require(one(c, f"{cols} FROM articles a WHERE a.id=%s", (article_id,)))

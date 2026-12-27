@@ -10,6 +10,7 @@ from uuid import uuid4
 import httpx
 from psycopg.types.json import Jsonb
 
+from .collections import active_count
 from .config import BASE, secret
 from .db import all_rows, db, one
 
@@ -53,12 +54,14 @@ def record(payload, code, ok, error):
         )
 
 
-def last_delivery(c):
+def last_delivery(c, uid):
     """Summarize the newest delivery_id: prefer success, expose retry pending state."""
     latest = one(
         c,
         """SELECT payload->>'delivery_id' delivery_id FROM webhook_deliveries
-           ORDER BY id DESC LIMIT 1""",
+           WHERE event='target_raised' AND (payload->>'user_id'=%s OR
+               (payload->>'user_id' IS NULL AND %s=(SELECT min(id) FROM users WHERE is_admin)))
+           ORDER BY id DESC LIMIT 1""", (str(uid), uid),
     )
     if not latest or not latest["delivery_id"]:
         return None
@@ -105,7 +108,7 @@ def deliver(url, payload):
                 return
 
 
-def set_target(target, background):
+def set_target(uid, target, background):
     """Persist target_count. Queue at most one signed webhook per qualifying raise.
 
     A raise qualifies only when the new target exceeds both the previous target and the
@@ -114,11 +117,11 @@ def set_target(target, background):
     """
     with db() as c:
         previous = int(
-            one(c, "SELECT value FROM settings WHERE key='target_count' FOR UPDATE")["value"]
+            one(c, "SELECT target_count FROM users WHERE id=%s FOR UPDATE", (uid,))["target_count"]
         )
-        current = one(c, "SELECT count(*) n FROM articles")["n"]
+        current = active_count(c, uid)
         c.execute(
-            "UPDATE settings SET value=to_jsonb(%s::integer) WHERE key='target_count'", (target,)
+            "UPDATE users SET target_count=%s WHERE id=%s", (target, uid)
         )
     result = {"target_count": target, "webhook": "unchanged"}
     if target > max(previous, current):
@@ -128,6 +131,7 @@ def set_target(target, background):
             "delivery_id": str(uuid4()),
             "sent_at": datetime.now(UTC).isoformat(),
             "target_count": target,
+            "user_id": uid,
             "previous_target": previous,
             "current_count": current,
             "needed": target - current,

@@ -64,9 +64,11 @@ def register(body: Registration):
         if not one(c, "SELECT 1 FROM users LIMIT 1"):
             uid = one(
                 c,
-                "INSERT INTO users(is_admin,device_token_hash) VALUES(true,%s) RETURNING id",
+                "INSERT INTO users(is_admin,device_token_hash,target_count) VALUES(true,%s,(SELECT value::text::int FROM settings WHERE key='target_count')) RETURNING id",
                 (digest(token),),
             )["id"]
+            c.execute("""INSERT INTO user_articles(user_id,article_id,added_at,added_by)
+                         SELECT %s,id,created_at,added_by FROM articles""", (uid,))
         elif body.pairing_code:
             linked = one(
                 c,
