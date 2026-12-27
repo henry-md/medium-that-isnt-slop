@@ -131,11 +131,13 @@ async function profile() {
 }
 async function recent() {
   const page = $('#recent')
-  page.innerHTML = '<h1>Recently viewed</h1><div id="history"></div><button id="all">View all</button>'
+  page.innerHTML =
+    '<h1>Recently viewed</h1><div id="history"></div><button id="all" aria-label="View all">View all</button>'
   let offset = 0,
     all = false,
     busy = false,
-    done = false
+    done = false,
+    expand = false
   const list = $('#history'),
     button = $('#all')
   const more = async () => {
@@ -150,14 +152,29 @@ async function recent() {
       if (!offset) {
         list.innerHTML = '<p>Articles you open will appear here.</p>'
         button.hidden = true
+      } else if (!all && result.length < limit) {
+        // Already showing the full history — nothing left to expand.
+        button.hidden = true
       }
       if (all) button.textContent = done ? 'End of history' : 'More articles below'
     } finally {
       busy = false
+      if (expand && !all && list.isConnected) {
+        expand = false
+        all = true
+        button.disabled = true
+        button.textContent = 'Loading…'
+        await more()
+      }
     }
   }
   button.onclick = () => {
-    if (all || busy) return
+    if (all || button.hidden) return
+    if (busy) {
+      // Don't drop a View all tap that lands during the first page fetch.
+      expand = true
+      return
+    }
     all = true
     button.disabled = true
     button.textContent = 'Loading…'
