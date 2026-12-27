@@ -10,7 +10,9 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 import httpx
 import nh3
 import trafilatura
-from lxml import html
+from lxml import etree, html
+
+from . import medium
 
 LIMIT = 5_000_000
 ALLOWED = set(
@@ -75,6 +77,11 @@ def canonical(url):
     ):
         raise ValueError("Use an HTTP or HTTPS URL without credentials")
     host = u.hostname.encode("idna").decode().removeprefix("www.")
+    if any(host == domain or host.endswith("." + domain) for domain in (
+        "freedium.cfd", "freedium-mirror.cfd", "scribe.rip", "12ft.io", "archive.org",
+        "archive.is", "archive.ph", "archive.today", "archive.md", "archive.li", "archive.vn",
+    )) or "freedium" in host.split(".") or host.startswith("archive."):
+        raise ValueError("Use the publisher’s original URL")
     if ":" in host:
         host = f"[{host}]"
     if u.port and u.port != {"https": 443, "http": 80}[u.scheme]:
@@ -282,12 +289,47 @@ def clean(markup, base, metadata=None):
 
 
 def scrape(url):
-    raw, base = download(url)
+    try:
+        raw, base = download(url)
+        if CHALLENGE.search(raw.decode("utf-8", "ignore")[:4000]):
+            raise ValueError("Publisher blocked the fetch (bot challenge)")
+    except ValueError:
+        feed = medium.feed_url(url)
+        if not feed:
+            raise
+        match = medium.ARTICLE_ID.search(urlsplit(url).path)
+        try:
+            raw_feed, _ = download(feed)
+            item = next((i for i in medium.feed_items(raw_feed)
+                         if match and match.group(1) in (i.get("guid", "") + i.get("link", ""))), None)
+        except (ValueError, etree.XMLSyntaxError):
+            item = None
+        if not item or not item.get("title"):
+            raise ValueError("Medium page blocked and article absent from the public RSS feed") from None
+        # Medium publishes full HTML in content:encoded for free stories and a short
+        # description/continuation link for metered stories. Treat explicit locks as previews.
+        markup = item.get("encoded", "")
+        locked = bool(medium.LOCKED.search(markup)) or not markup or bool(
+            re.search(r"Continue reading on Medium|read the full story", markup, re.I)
+        )
+        if locked:
+            markup = "<p>" + escape(html.fragment_fromstring(item.get("description") or "",
+                                 create_parent="div").text_content()[:1000]) + "</p>"
+        return dict(title=item["title"], author=item.get("creator"), content_html=markup,
+                    base=url, paywalled=locked)
+
     if CHALLENGE.search(raw.decode("utf-8", "ignore")[:4000]):
         raise ValueError("Publisher blocked the fetch (bot challenge)")
     tree = html.fromstring(raw)
+    host = urlsplit(base).hostname or ""
+    medium_page = medium.is_medium(host) or any(
+        "medium" in value.lower() for value in tree.xpath(
+            '//meta[@property="al:ios:app_name" or @name="twitter:app:name:iphone"]/@content'
+        )
+    ) or b"mediumcdn.com" in raw or medium.is_medium(urlsplit(url).hostname or "")
+    locked = medium_page and bool(medium.LOCKED.search(raw.decode("utf-8", "ignore")))
     meta = trafilatura.extract_metadata(raw, default_url=base)
-    markup = trafilatura.extract(
+    markup = medium.public_preview(tree) if locked else trafilatura.extract(
         raw,
         url=base,
         output_format="html",
@@ -317,14 +359,22 @@ def scrape(url):
         published_at=meta.date,
         image_url=absolute(base, meta.image or next(iter(images), None)),
         content_html=markup,
+        paywalled=locked,
         site_name=meta.sitename,
         base=base,
     )
 
 
 def prepare(url, **provided):
-    data = {} if provided.get("content_text") or provided.get("content_html") else scrape(url)
-    data.update({k: v for k, v in provided.items() if v})
+    host = urlsplit(canonical(url)).hostname or ""
+    unverified_medium = medium.is_medium(host) or medium.ARTICLE_ID.search(urlsplit(url).path)
+    has_content = provided.get("content_text") or provided.get("content_html")
+    if has_content and not unverified_medium:
+        data = {k: v for k, v in provided.items() if v}
+    else:
+        data = scrape(url)
+        if not unverified_medium and not data.get("paywalled"):
+            data.update({k: v for k, v in provided.items() if v})
     title = (data.get("title") or "").strip()
     if not title:
         raise ValueError("A title is required with supplied content")
@@ -338,7 +388,7 @@ def prepare(url, **provided):
     final = data.get("base", url)
     body, plain = clean(markup, final, data if "base" in data else None)
     count = len(plain.split())
-    if count < 150:
+    if count < 150 and not data.get("paywalled"):
         raise ValueError("Article must contain at least 150 words")
     date = data.get("published_at")
     if date:
@@ -357,5 +407,6 @@ def prepare(url, **provided):
         content_html=body,
         content_text=plain,
         word_count=count,
-        reading_minutes=math.ceil(count / 230),
+        paywalled=bool(data.get("paywalled")),
+        reading_minutes=max(1, math.ceil(count / 230)),
     )

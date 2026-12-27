@@ -97,7 +97,7 @@ def embedding_text(a):
     return a["title"] + "\n" + a["excerpt"] + "\n" + " ".join(a["content_text"].split()[:1500])
 
 
-def rescrape(article_id):
+def rescrape(article_id, *, preview_only=False):
     """Re-scrape an article's source and refresh content, metadata and embedding.
 
     Keeps the id, URL, tags, reactions, views and queue entries. Returns what changed."""
@@ -105,15 +105,18 @@ def rescrape(article_id):
         row = require(
             one(
                 c,
-                """SELECT id,url,content_text,excerpt,title,author,published_at,image_url
+                """SELECT id,url,content_text,excerpt,title,author,published_at,image_url,paywalled
                    FROM articles WHERE id=%s""",
                 (article_id,),
             )
         )
     a = prepare(row["url"])
+    a.setdefault("paywalled", False)
+    if preview_only and not a["paywalled"]:
+        return {"article_id": article_id, "paywalled": False, "changed": False}
     text_changed = a["content_text"] != row["content_text"]
     meta_changed = any(
-        a[k] != row[k] for k in ("title", "author", "published_at", "image_url", "excerpt")
+        a[k] != row[k] for k in ("title", "author", "published_at", "image_url", "excerpt", "paywalled")
     )
     embed_changed = embedding_text(a) != embedding_text(
         {
@@ -124,12 +127,13 @@ def rescrape(article_id):
         }
     )
     if not text_changed and not meta_changed and not embed_changed:
-        return {"article_id": article_id, "changed": False, "reembedded": False}
+        return {"article_id": article_id, "changed": False, "reembedded": False,
+                "paywalled": a["paywalled"]}
     vec = embed(embedding_text(a)) if embed_changed else None
     with db() as c:
         c.execute(
             """UPDATE articles SET title=%(title)s, author=%(author)s, published_at=%(published_at)s,
-               image_url=%(image_url)s, content_html=%(content_html)s, content_text=%(content_text)s,
+               image_url=%(image_url)s, paywalled=%(paywalled)s, content_html=%(content_html)s, content_text=%(content_text)s,
                excerpt=%(excerpt)s, word_count=%(word_count)s, reading_minutes=%(reading_minutes)s,
                embedding=coalesce(%(embedding)s, embedding), scraped_at=now() WHERE id=%(id)s""",
             {**a, "embedding": vec, "id": article_id},
@@ -138,6 +142,7 @@ def rescrape(article_id):
         "article_id": article_id,
         "changed": text_changed or meta_changed,
         "reembedded": vec is not None,
+        "paywalled": a["paywalled"],
     }
 
 
@@ -371,13 +376,13 @@ def reviews(limit):
         return results
 
 
-def list_tags():
+def list_tags(uid=None):
     with db() as c:
-        return all_rows(
-            c,
-            """SELECT slug,name,description,count(article_id) article_count FROM tags
-            LEFT JOIN article_tags ON tag_id=id GROUP BY id ORDER BY name""",
-        )
+        return all_rows(c, """SELECT t.slug,t.name,t.description,count(DISTINCT x.article_id) article_count
+          FROM tags t LEFT JOIN article_tags x ON t.id=x.tag_id AND (%(uid)s::bigint IS NULL OR EXISTS(
+            SELECT 1 FROM user_articles ua WHERE ua.article_id=x.article_id
+            AND ua.user_id=%(uid)s AND ua.removed_at IS NULL))
+          GROUP BY t.id ORDER BY t.slug""", {"uid": uid})
 
 
 def list_articles(cursor=None, limit=50, uid=None, *, include_tags=False):
@@ -472,5 +477,9 @@ def detail(article_id, include_content=False, uid=None, *, include_text=False):
                 LEFT JOIN reactions r ON r.article_id=a.id AND r.user_id=ua.user_id
                 WHERE ua.user_id=%s AND a.id=%s""", (uid, article_id)))
             a["highlights"] = highlights(c, uid, article_id)
+            if a["paywalled"]:
+                text = one(c, "SELECT content_text FROM articles WHERE id=%s", (article_id,))["content_text"]
+                a["highlights"] = [h for h in a["highlights"]
+                                   if text[h["start_offset"]:h["end_offset"]] == h["quote"]]
             return a
         return require(one(c, f"{cols} FROM articles a WHERE a.id=%s", (article_id,)))
