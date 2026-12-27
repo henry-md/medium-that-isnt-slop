@@ -82,6 +82,8 @@ def database():
                             "INSERT INTO tags(slug,name,description,embedding) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                             (slug, name, desc, embed(f"{name}: {desc}")),
                         )
+            # Load the embedding model once at startup so the first search/add is fast.
+            embed("warmup")
             yield
         finally:
             _pool = None

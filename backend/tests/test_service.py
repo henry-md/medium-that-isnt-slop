@@ -1,7 +1,7 @@
-import re
 import hashlib
 import hmac
 import json
+import re
 import time
 
 import numpy as np
@@ -93,7 +93,10 @@ def test_reader(client, fixture_url):
         == "Reader"
     )
     assert client.get("/api/me").json()["preferences_text"] == "trees"
-    assert client.get("/api/search?q=trees").json()[0]["id"] == aid
+    hit = client.get("/api/search", params={"q": "computers compilers"}).json()
+    assert hit and hit[0]["id"] == aid and hit[0]["similarity"] > 0
+    assert client.get("/api/search?q=").status_code == 422
+    assert client.get("/api/search?q=%20%20").status_code == 422
 
 
 def test_ranking_and_review(client):
@@ -206,7 +209,9 @@ def test_credit_lines():
     assert "two distant realms" in plain and "Andrew Wiles" in plain
     assert scraper.is_credit("Olena Shmahalo/Quanta Magazine")
     assert scraper.is_credit("Photo: Jane Doe")
-    assert not scraper.is_credit("Mathematicians at Quanta Magazine say the proof is new and surprising to many.")
+    assert not scraper.is_credit(
+        "Mathematicians at Quanta Magazine say the proof is new and surprising to many."
+    )
     assert not scraper.is_credit("A tale of numbers that like to turn")
 
 
