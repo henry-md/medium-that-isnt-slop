@@ -2,12 +2,11 @@ import { account, api } from './config.js'
 import { $, escapeText as esc, icon, loading, toast, confirmAction, run } from './ui.js'
 import { paint, selectionData } from './anchors.js'
 import {
-  classifyAxis,
-  shouldAdvance,
   prefetchAfterOpen,
   resolveForwardPick,
   transitionDirection,
 } from './swipe.js'
+import { shouldArmSwipe, shouldCommitSwipe, touchAxis } from './gestures.js'
 
 const panel = $('#read'),
   article = $('article'),
@@ -342,19 +341,21 @@ panel.addEventListener(
   'touchmove',
   (e) => {
     if (!gesture) return
+    // Let the browser keep a text selection; don't convert it into a page swipe.
     if (!getSelection().isCollapsed) {
+      if (gesture.dx) article.style.transform = ''
       gesture = null
-      article.style.transform = ''
       return
     }
     const dx = e.touches[0].clientX - gesture.x,
       dy = e.touches[0].clientY - gesture.y
-    const axis = classifyAxis(dx, dy, gesture.dx !== 0)
-    if (axis === 'y') {
+    // Vertical reading scrolls win until a swipe is armed.
+    if (!gesture.dx && touchAxis(dx, dy) === 'vertical') {
       gesture = null
       return
     }
-    if (axis === 'x') {
+    // Arm only after a clear horizontal drag so highlight taps and selections still click.
+    if (shouldArmSwipe(dx, dy, gesture.dx)) {
       if (e.cancelable) e.preventDefault()
       gesture.dx = dx
       article.style.transform = `translate3d(${dx}px,0,0)`
@@ -368,7 +369,7 @@ function endGesture(e) {
   gesture = null
   if (!dx) return
   suppressClick()
-  if (e.type === 'touchend' && shouldAdvance(dx, performance.now() - t, stack.length > 0)) {
+  if (e.type === 'touchend' && shouldCommitSwipe(dx, performance.now() - t, stack.length > 0)) {
     run(() => advance(dx < 0))
   } else {
     const duration = reduced() ? 0 : 170
