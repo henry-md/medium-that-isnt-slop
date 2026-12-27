@@ -78,3 +78,9 @@ Deployed with Railway CLI 4.11.1 to project `medium-that-isnt-slop` (https://rai
 CLI 4.11.1 differences from the commands above: the subcommand is `railway variables --set K=V` (not `variable set`, no `--stdin`); `railway add --service db --image IMAGE --variables K=V` creates an image service in one step; `railway service status --all` does not exist (use `railway deployment list --service NAME`); `railway up --ci` may fail to stream build logs even when the build succeeds, so check `railway logs --service NAME --build` and the deployment list.
 
 Webhook: enabled December 27, 2026 with `railway variables --service backend --set GROKBOT_WEBHOOK_URL=<Grok Bot routine webhook URL>` (setting a variable redeploys). Requests are signed with `X-MTIS-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(SHARED_SECRET, "<t>.<raw body>")>` and send no Authorization header. Set it to an empty value to disable.
+
+## Reader chat deployment
+
+Push the tested release to `main` to trigger the linked backend deployment. Configure `GROKBOT_CHAT_WEBHOOK_URL` and `GROKBOT_CHAT_WEBHOOK_SECRET` before pushing. With Railway CLI 4.11.1, use `railway variables --service backend --skip-deploys --set` from a script that reads the secret file and suppresses CLI output. Keep the dedicated chat secret separate from `SHARED_SECRET`.
+
+Check `railway deployment list --service backend` and the production `/healthz`. Use the fake-user commands in [QA](QA.md) against production. The legacy MCP smoke script writes shared data.

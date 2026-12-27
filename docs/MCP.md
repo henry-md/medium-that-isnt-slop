@@ -37,6 +37,7 @@ A PUT to `/api/admin/target` triggers delivery only when the new target exceeds 
   "sent_at": "2026-12-27T04:00:00+00:00",
   "target_count": 50,
   "previous_target": 42,
+  "user_id": 1,
   "current_count": 41,
   "needed": 9,
   "mcp_url": "https://reader.example/mcp",
@@ -82,3 +83,47 @@ Use the authorized REST client to raise the target on port 8789 above both count
 | `merge_tags(source_slug, target_slug, name=None)` | Re-points article tags, liked tags and backfill items to the target and deletes the source. Overlapping backfill rows for the same article are collapsed (destination kept, similarity raised to the max) so UNIQUE(tag_id, article_id) is preserved. Renames the source when the target slug does not exist. |
 
 The scraper drops short image-credit lines among the first blocks ("X/Quanta Magazine", "X for Quanta Magazine", "Photo: X", "/Getty Images" and similar) and Quanta's leading "Introduction" marker. `mcp_smoke.py` now deletes the articles it created and merges its probe tag into `writing`.
+
+## Scoped chat and collections
+
+The master bearer keeps the maintenance inventory. For collection-aware calls, pass `user_id` or omit it to select the first admin. A chat bearer selects its own user. Cross-user arguments and global tools fail, including global preference listings, tag creation and assignment, backfill resolution, rescraping, hard deletion and tag merges.
+
+| Tool | Reader batch behavior |
+| --- | --- |
+| `get_status(user_id=None)` | Active count, target and needed count. |
+| `list_articles(cursor=None,limit=50,user_id=None)` | Active collection pages. |
+| `search_articles(query="", author=None, user_id=None, limit=10, exclude_viewed_by_user_id=None)` | Semantic search within the collection. An author-only query ranks exact author matches by preference. |
+| `get_user_signals(user_id=None,limit=50)` | Likes and dislikes with comments, plus a separate `removed` list. |
+| `add_article(...,user_id=None)`, `add_articles_bulk(urls,user_id=None)` | Adds membership for the selected user. A tombstoned URL returns `skipped:"removed_by_user"`. Count `added_to_collection:true` as a new entry. |
+| `remove_articles(article_ids,user_id=None,reason=None)` | Soft-removes up to 100 IDs. Returns per-ID results and the new active count. |
+| `push_recommendations(items,user_id=None,replace=True)` | Queues active articles. The `skipped` list identifies removed or absent membership. |
+| `discover_author_articles(author=None,url=None,limit=10,user_id=None)` | Ranks public candidate URLs and metadata against user signals without saving them. |
+| `display_articles_in_chat(article_ids=None,urls=None,note=None)` | Chat-bearer only. Attaches tappable cards with active article IDs or public URLs. Unknown URLs create a lightweight preview without adding to the library. |
+
+For author questions, read the signals, discover candidates and call `display_articles_in_chat` with the strongest URLs before replying. Leave the library intact. For “delete all except likes”, page through `list_articles`, preserve IDs from `get_user_signals.likes`, use `remove_articles`, then import until `get_status.article_count` reaches the requested number.
+
+## Chat webhook
+
+The sender POSTs UTF-8 JSON to `GROKBOT_CHAT_WEBHOOK_URL`.
+
+    {
+      "event": "chat_message",
+      "delivery_id": "<uuid>",
+      "sent_at": "<ISO 8601 UTC>",
+      "chat_id": "<uuid>",
+      "message_id": "<uuid>",
+      "user_id": 2,
+      "message": "<user text>",
+      "history": [{"role": "user", "text": "<earlier text>", "article_ids": []}],
+      "mcp_url": "https://reader.example/mcp",
+      "mcp_token": "<expires in ten minutes>",
+      "reply_url": "https://reader.example/api/chat/reply",
+      "status_url": "https://reader.example/api/chat/status",
+      "app": "medium-that-isnt-slop"
+    }
+
+Verify `X-MTIS-Signature: t=<unix seconds>,v1=<lowercase hex HMAC-SHA256(chat secret, "<t>.<raw body bytes>")>` with the dedicated chat signing secret and the original body bytes. `X-MTIS-Event` is `chat_message`. `X-MTIS-Delivery` matches the payload. Acknowledge with 2xx once accepted and dedupe on the delivery ID. The sender retries after 1, 2 and 4 seconds. Keep the body and bearer out of logs.
+
+1. Immediately POST `{"chat_id":"<chat_id>","message_id":"<message_id>","stage":"awake"}` to `status_url`.
+2. Use `Authorization: Bearer <mcp_token>` for that callback, MCP and every later callback. Before each major step, POST another status with `stage:"working"` and `text:"Looking through your likes…"`.
+3. POST `{"chat_id":"<chat_id>","message_id":"<message_id>","reply":"<answer>","displayed_article_ids":[]}` to `reply_url`. The endpoint also accepts `text` in place of `reply`. Use the chat and message IDs from the webhook payload.
