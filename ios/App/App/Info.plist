@@ -5,7 +5,14 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-        <string>medium-that-isnt-slop</string>
+        <string>Not Slop</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Connect to your Mac to load articles and save your reading progress.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
