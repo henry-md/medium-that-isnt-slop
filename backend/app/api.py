@@ -66,8 +66,9 @@ def me(u: User):
 
 @router.patch("/me")
 def update(body: Profile, u: User):
-    text = body.preferences_text
-    vec = embed(text) if text and text.strip() else None
+    # Whitespace-only preferences are treated as empty so MCP and ranking stay in sync.
+    text = None if body.preferences_text is None else body.preferences_text.strip()
+    vec = embed(text) if text else None
     if body.display_name is not None and not body.display_name.strip():
         raise ValueError("Enter a display name")
     with db() as c:
@@ -76,7 +77,7 @@ def update(body: Profile, u: User):
             preferences_text=coalesce(%s,preferences_text),
             preferences_embedding=CASE WHEN %s THEN %s ELSE preferences_embedding END,
             updated_at=now() WHERE id=%s""",
-            (body.display_name, text, text is not None, vec, u["id"]),
+            (body.display_name, text, body.preferences_text is not None, vec, u["id"]),
         )
     return me(u)
 
