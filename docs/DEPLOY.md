@@ -64,7 +64,7 @@ curl --fail --silent --show-error "$BASE_URL/healthz"
 make mcp-smoke BASE_URL="$BASE_URL"
 ```
 
-The smoke command intentionally writes articles, a tag and recommendations. See [the MCP guide](MCP.md). Leave the webhook URL empty until the receiving endpoint is ready to validate the bearer, timestamp and signature.
+The smoke command intentionally writes articles, a tag and recommendations. See [the MCP guide](MCP.md). Leave the webhook URL empty until the receiving endpoint is ready to validate the `X-MTIS-Signature: t=...,v1=...` HMAC (see MCP.md). Webhooks carry no bearer.
 
 ## Live deployment (December 26, 2026)
 
@@ -77,4 +77,4 @@ Deployed with Railway CLI 4.11.1 to project `medium-that-isnt-slop` (https://rai
 
 CLI 4.11.1 differences from the commands above: the subcommand is `railway variables --set K=V` (not `variable set`, no `--stdin`); `railway add --service db --image IMAGE --variables K=V` creates an image service in one step; `railway service status --all` does not exist (use `railway deployment list --service NAME`); `railway up --ci` may fail to stream build logs even when the build succeeds, so check `railway logs --service NAME --build` and the deployment list.
 
-To enable the webhook later: `railway variables --service backend --set GROKBOT_WEBHOOK_URL=<url>` (this redeploys).
+Webhook: enabled December 27, 2026 with `railway variables --service backend --set GROKBOT_WEBHOOK_URL=<Grok Bot routine webhook URL>` (setting a variable redeploys). Requests are signed with `X-MTIS-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(SHARED_SECRET, "<t>.<raw body>")>` and send no Authorization header. Set it to an empty value to disable.
