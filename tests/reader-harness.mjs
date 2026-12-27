@@ -116,3 +116,146 @@ const views = new Map()
 const queue = [1, 2, 3]
 let token = 'harness-token'
 
+function json(res, status, data) {
+  const body = JSON.stringify(data)
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
+  })
+  res.end(body)
+}
+
+function card(a) {
+  return {
+    id: a.id,
+    title: a.title,
+    url: a.url,
+    source_domain: a.source_domain,
+    author: a.author,
+    image_url: a.image_url,
+    published_at: null,
+    reading_minutes: a.reading_minutes,
+    word_count: a.word_count,
+    tag_status: 'tagged',
+    tags: a.tags,
+    reason: a.reason,
+    reaction: a.reaction,
+    highlights: a.highlights,
+    excerpt: a.content_text.slice(0, 120),
+    content_html: a.content_html,
+    content_text: a.content_text,
+  }
+}
+
+function nextAfter(after) {
+  const start = after ? queue.indexOf(Number(after)) + 1 : 0
+  for (let i = Math.max(0, start); i < queue.length; i++) {
+    const id = queue[i]
+    if (!views.has(id) || after) {
+      const a = articles.find((x) => x.id === id)
+      if (a && a.id !== Number(after)) return card(a)
+    }
+  }
+  // fallback: first unseen
+  for (const id of queue) {
+    if (!views.has(id) && id !== Number(after)) return card(articles.find((x) => x.id === id))
+  }
+  // cycle to a different article than current for harness demos
+  const other = articles.find((a) => a.id !== Number(after))
+  return other ? card(other) : null
+}
+
+const mime = {
+  '.html': 'text/html',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') return json(res, 204, {})
+  const url = new URL(req.url, 'http://127.0.0.1')
+
+  if (url.pathname === '/healthz') return json(res, 200, { ok: true })
+
+  if (url.pathname.startsWith('/api/')) {
+    const p = url.pathname.slice(4)
+    if (p === '/auth/register' && req.method === 'POST') {
+      return json(res, 200, { device_token: token, user_id: 1 })
+    }
+    if (p === '/me' && req.method === 'GET') {
+      return json(res, 200, {
+        id: 1,
+        display_name: 'Harness',
+        is_admin: false,
+        preferences_text: 'design and networks',
+        likes_count: 0,
+        highlights_count: 0,
+      })
+    }
+    if (p === '/me' && req.method === 'PATCH') return json(res, 200, { ok: true })
+    if (p === '/me/liked-tags') return json(res, 200, [])
+    if (p === '/next') return json(res, 200, nextAfter(url.searchParams.get('after_article_id')))
+    if (p === '/recently-viewed') {
+      const ids = [...views.keys()].reverse()
+      return json(
+        res,
+        200,
+        ids.map((id) => {
+          const a = articles.find((x) => x.id === id)
+          return {
+            id: a.id,
+            title: a.title,
+            source_domain: a.source_domain,
+            reading_minutes: a.reading_minutes,
+            image_url: a.image_url,
+          }
+        }),
+      )
+    }
+    const art = p.match(/^\/articles\/(\d+)$/)
+    if (art && req.method === 'GET') {
+      const a = articles.find((x) => x.id === Number(art[1]))
+      return a ? json(res, 200, card(a)) : json(res, 404, { detail: 'missing' })
+    }
+    const view = p.match(/^\/articles\/(\d+)\/view$/)
+    if (view && req.method === 'POST') {
+      const id = Number(view[1])
+      views.set(id, Date.now())
+      return json(res, 200, { view_count: 1, max_scroll_pct: 0 })
+    }
+    const reaction = p.match(/^\/articles\/(\d+)\/reaction$/)
+    if (reaction) return json(res, 200, { value: req.method === 'DELETE' ? null : 1 })
+    const marks = p.match(/^\/articles\/(\d+)\/highlights$/)
+    if (marks) return json(res, 200, [])
+    return json(res, 404, { detail: 'not found: ' + p })
+  }
+
+  let file = url.pathname === '/' ? '/index.html' : url.pathname
+  const full = path.normalize(path.join(root, file))
+  if (!full.startsWith(root)) return json(res, 403, { detail: 'denied' })
+  fs.readFile(full, (err, data) => {
+    if (err) {
+      res.writeHead(404)
+      return res.end('missing')
+    }
+    // Point the app at this harness origin.
+    if (file === '/config.js') {
+      data = Buffer.from(
+        String(data).replace(
+          /export const production = '[^']+'/,
+          `export const production = 'http://127.0.0.1:${port}'`,
+        ),
+      )
+    }
+    res.writeHead(200, { 'Content-Type': mime[path.extname(full)] || 'text/plain' })
+    res.end(data)
+  })
+})
+
+server.listen(port, '127.0.0.1', () => {
+  console.log(`reader harness on http://127.0.0.1:${port}`)
+})
