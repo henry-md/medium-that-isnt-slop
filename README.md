@@ -30,4 +30,6 @@ Launch the owner's device first. The first registration creates the administrato
 
 ## Reference
 
+Raising the admin target POSTs a `target_raised` event to `GROKBOT_WEBHOOK_URL`, signed with `X-MTIS-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` (no Authorization header). The MCP at `/mcp` takes the same secret as a bearer token. Details in [MCP and webhook](docs/MCP.md).
+
 [Architecture](docs/ARCHITECTURE.md) · [REST](docs/API.md) · [MCP and webhook](docs/MCP.md) · [Decisions](docs/DECISIONS.md) · [Railway](docs/DEPLOY.md) · [Verification](docs/VERIFICATION.md)

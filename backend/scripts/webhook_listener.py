@@ -4,20 +4,14 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from app.config import secret
-from app.webhooks import signature
+from app.webhooks import parse_signature_header, signature
 
 
 def verified(headers, body, key):
-    ts = headers.get("X-MTIS-Timestamp", "")
+    ts, v1 = parse_signature_header(headers.get("X-MTIS-Signature", ""))
     if not ts.isascii() or not ts.isdigit() or len(ts) > 12 or abs(time.time() - int(ts)) > 300:
         return False
-    auth = hmac.compare_digest(
-        headers.get("Authorization", "").encode(), ("Bearer " + key).encode()
-    )
-    valid = hmac.compare_digest(
-        headers.get("X-MTIS-Signature", "").encode(), signature(ts, body, key).encode()
-    )
-    return auth and valid
+    return hmac.compare_digest(v1.encode(), signature(ts, body, key).encode())
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -28,7 +22,7 @@ class Handler(BaseHTTPRequestHandler):
         if ok:
             payload = json.loads(body)
             print(
-                "verified bearer and HMAC",
+                "verified HMAC signature",
                 json.dumps(payload).replace(secret(), "[redacted]"),
                 flush=True,
             )

@@ -1,3 +1,4 @@
+import re
 import hashlib
 import hmac
 import json
@@ -155,19 +156,22 @@ def test_webhook(client, monkeypatch):
 
         assert timeout == 10
         assert verified(headers, content, secret())
-        ts = headers["X-MTIS-Timestamp"]
+        assert "Authorization" not in headers
+        assert headers["Content-Type"] == "application/json"
+        assert headers["X-MTIS-Event"] == "target_raised" and headers["X-MTIS-Delivery"]
+        m = re.fullmatch(r"t=(\d+),v1=([0-9a-f]{64})", headers["X-MTIS-Signature"])
+        assert m
+        ts = m.group(1)
         expected = hmac.new(
             secret().encode(), ts.encode() + b"." + content, hashlib.sha256
         ).hexdigest()
-        assert hmac.compare_digest(headers["X-MTIS-Signature"], "sha256=" + expected)
+        assert hmac.compare_digest(m.group(2), expected)
         assert not verified(headers, content + b" ", secret())
-        assert not verified({**headers, "Authorization": ""}, content, secret())
         expired = str(int(time.time()) - 310)
         assert not verified(
             {
                 **headers,
-                "X-MTIS-Timestamp": expired,
-                "X-MTIS-Signature": webhooks.signature(expired, content, secret()),
+                "X-MTIS-Signature": webhooks.signature_header(expired, content, secret()),
             },
             content,
             secret(),

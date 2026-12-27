@@ -48,14 +48,13 @@ The delivery ID is a UUIDv4. Time is ISO 8601 UTC. `needed` equals target minus 
 
 ```http
 Content-Type: application/json
-Authorization: Bearer <SHARED_SECRET>
-X-MTIS-Timestamp: <unix seconds>
-X-MTIS-Signature: sha256=<lowercase hex digest>
+X-MTIS-Timestamp: <unix seconds>   (optional, same value as t)
+X-MTIS-Signature: t=<unix seconds>,v1=<lowercase hex HMAC-SHA256(SHARED_SECRET, "<t>.<raw body bytes>")>
 X-MTIS-Event: target_raised
 X-MTIS-Delivery: <delivery_id>
 ```
 
-Compute HMAC-SHA256 with the UTF-8 bytes of the shared secret. The signed message is the ASCII timestamp, one literal period and the exact received body bytes. Verify before decoding or reserializing. Compare the bearer and the complete signature in constant time. Reject timestamps more than 300 seconds in either direction. Deduplicate by delivery ID. Each request has a 10-second timeout. On transport errors or non-2xx responses, the sender retries after 1, 2 and 4 seconds, refreshing the timestamp and signature while preserving the payload and delivery ID. The database records each attempt without headers.
+Webhook requests carry no Authorization header; the bearer is only for inbound MCP and REST automation. Compute HMAC-SHA256 with the UTF-8 bytes of the shared secret. The signed message is the ASCII timestamp t from the signature header, one literal period and the exact received body bytes. Verify before decoding or reserializing. Parse t and v1 from X-MTIS-Signature, compare v1 in constant time and reject timestamps more than 300 seconds in either direction. Deduplicate by delivery ID. Each request has a 10-second timeout. On transport errors or non-2xx responses, the sender retries after 1, 2 and 4 seconds, refreshing the timestamp and signature while preserving the payload and delivery ID. The database records each attempt without headers.
 
 ## Local listener
 
@@ -72,4 +71,4 @@ GROKBOT_WEBHOOK_URL=http://127.0.0.1:8790/raise \
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8789 --no-access-log
 ```
 
-Use the authorized REST client to raise the target on port 8789 above both counts. The listener prints `verified bearer and HMAC` with the payload and returns 204. Invalid input gets 401 and only the word `invalid`. Stop those two test processes when finished.
+Use the authorized REST client to raise the target on port 8789 above both counts. The listener prints `verified HMAC signature` with the payload and returns 204. Invalid input gets 401 and only the word `invalid`. Stop those two test processes when finished.
