@@ -31,6 +31,7 @@ function showTab(tab) {
 function navigate(tab, id) {
   $('#error').hidden = true
   if (active === 'profile' && $('#profile output')) $('#profile output').textContent = ''
+  const returningToRead = active !== 'read' || $('#read').hidden
   if (id) mode = 'swipe'
   showTab(tab)
   if (!['read', 'chat'].includes(tab)) $('#' + tab).scrollTop = 0
@@ -39,7 +40,7 @@ function navigate(tab, id) {
     $('#read-mode').setAttribute('aria-pressed', String(mode === 'list'))
     run(refreshCount)
     if (mode === 'list') return run(browseLibrary)
-    return run(id ? () => openStory(id) : () => startReader(earlyArticle))
+    return run(id ? () => openStory(id) : () => startReader(earlyArticle, returningToRead))
   }
   if (tab !== 'chat') run({ profile, recent, find }[tab])
 }
@@ -59,8 +60,11 @@ $('#search').onclick = () => {
   navigate('find')
 }
 
+function showCount(count) {
+  $('#article-count').textContent = count + (count === 1 ? ' article' : ' articles')
+}
 async function refreshCount() {
-  $('#article-count').textContent = (await api('/collection')).article_count + ' articles'
+  showCount((await api('/collection')).article_count)
 }
 function readingControls() {
   $('#read-controls').innerHTML = `<span id="article-count" role="status"></span>
@@ -80,7 +84,7 @@ function readingControls() {
 }
 document.addEventListener('collectionchange', (event) => {
   if (event.detail.count !== undefined)
-    $('#article-count').textContent = event.detail.count + ' articles'
+    showCount(event.detail.count)
   else run(refreshCount)
   if (event.detail.added && active === 'read' && mode === 'swipe') run(() => startReader())
   if (!event.detail.added && expanded) run(refreshAddStats)

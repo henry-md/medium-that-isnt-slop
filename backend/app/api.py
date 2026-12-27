@@ -90,8 +90,15 @@ def liked(u: User):
 
 
 @router.get("/next")
-def next_article(u: User, after_article_id: int | None = None, peek: bool = False):
-    rows = discovery.upcoming(u["id"], after=after_article_id, consume=not peek, cards=False)
+def next_article(
+    u: User,
+    after_article_id: int | None = None,
+    peek: bool = False,
+    skip_id: list[int] = Query(default=[], max_length=20),
+):
+    rows = discovery.upcoming(
+        u["id"], after=after_article_id, consume=not peek, cards=False, skip=skip_id
+    )
     return (
         (library.detail(rows[0]["id"], True, u["id"]) | {"reason": rows[0]["reason"]})
         if rows
@@ -116,13 +123,16 @@ def react(article_id: int, body: Reaction, u: User):
     update_comment = "comment" in body.model_fields_set
     with db() as c:
         collections.require_active(c, u["id"], article_id)
-        return one(c, """INSERT INTO reactions(user_id,article_id,value,comment,comment_embedding)
+        return one(
+            c,
+            """INSERT INTO reactions(user_id,article_id,value,comment,comment_embedding)
           VALUES (%s,%s,%s,%s,%s) ON CONFLICT(user_id,article_id) DO UPDATE SET
             value=excluded.value,updated_at=now(),
             comment=CASE WHEN %s THEN excluded.comment ELSE reactions.comment END,
             comment_embedding=CASE WHEN %s THEN excluded.comment_embedding ELSE reactions.comment_embedding END
           RETURNING value,comment""",
-          (u["id"], article_id, body.value, comment, vec, update_comment, update_comment))
+            (u["id"], article_id, body.value, comment, vec, update_comment, update_comment),
+        )
 
 
 @router.delete("/articles/{article_id}/reaction")
@@ -185,11 +195,17 @@ def view(article_id: int, body: View, u: User):
     with db() as c:
         collections.require_active(c, u["id"], article_id)
         if not body.opened:
-            return one(c, """UPDATE views SET max_scroll_pct=greatest(max_scroll_pct,%s)
+            return one(
+                c,
+                """UPDATE views SET max_scroll_pct=greatest(max_scroll_pct,%s)
                    WHERE user_id=%s AND article_id=%s RETURNING view_count,max_scroll_pct""",
-                       (body.scroll_pct, u["id"], article_id))
-        c.execute("""UPDATE recommendations SET consumed_at=now()
-                     WHERE user_id=%s AND article_id=%s AND consumed_at IS NULL""", (u["id"], article_id))
+                (body.scroll_pct, u["id"], article_id),
+            )
+        c.execute(
+            """UPDATE recommendations SET consumed_at=now()
+                     WHERE user_id=%s AND article_id=%s AND consumed_at IS NULL""",
+            (u["id"], article_id),
+        )
         return one(
             c,
             """INSERT INTO views(user_id,article_id,max_scroll_pct) VALUES (%s,%s,%s)
@@ -212,8 +228,13 @@ def tags(u: User):
 
 
 @router.get("/search")
-def find(q: str, u: User, limit: int = 10, mode: Literal["fuzzy", "semantic"] = "semantic",
-         scope: Literal["read", "recent"] = "read"):
+def find(
+    q: str,
+    u: User,
+    limit: int = 10,
+    mode: Literal["fuzzy", "semantic"] = "semantic",
+    scope: Literal["read", "recent"] = "read",
+):
     return library.search(q, limit, uid=u["id"], mode=mode, scope=scope)
 
 
@@ -224,7 +245,9 @@ def collection(u: User, cursor: int | None = None, limit: int = 50):
 
 @router.post("/articles")
 def add_to_collection(body: NewArticle, u: User):
-    return library.add_article(body.url, added_by="admin" if u["is_admin"] else "agent", uid=u["id"])
+    return library.add_article(
+        body.url, added_by="admin" if u["is_admin"] else "agent", uid=u["id"]
+    )
 
 
 @router.delete("/articles/{article_id}")

@@ -11,8 +11,9 @@ from psycopg.errors import ForeignKeyViolation
 from starlette.datastructures import Headers
 
 from .api import router
-from .chat import chat_scope, principal, router as chat_router
 from .auth import trusted
+from .chat import chat_scope, principal
+from .chat import router as chat_router
 from .config import secret
 from .db import database, db
 from .eval_support import router as eval_router

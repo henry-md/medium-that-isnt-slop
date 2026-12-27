@@ -46,7 +46,10 @@ def near_duplicate_slug(c, slug, name):
     """Return an existing slug that collides on normalized name or trivial plural, else None."""
     want_slug, want_name = normalize_tag_key(slug), normalize_tag_key(name)
     for row in all_rows(c, "SELECT slug, name FROM tags"):
-        existing_slug, existing_name = normalize_tag_key(row["slug"]), normalize_tag_key(row["name"])
+        existing_slug, existing_name = (
+            normalize_tag_key(row["slug"]),
+            normalize_tag_key(row["name"]),
+        )
         if want_name and want_name == existing_name:
             return row["slug"]
         if want_slug == existing_slug:
@@ -116,7 +119,8 @@ def rescrape(article_id, *, preview_only=False):
         return {"article_id": article_id, "paywalled": False, "changed": False}
     text_changed = a["content_text"] != row["content_text"]
     meta_changed = any(
-        a[k] != row[k] for k in ("title", "author", "published_at", "image_url", "excerpt", "paywalled")
+        a[k] != row[k]
+        for k in ("title", "author", "published_at", "image_url", "excerpt", "paywalled")
     )
     embed_changed = embedding_text(a) != embedding_text(
         {
@@ -127,8 +131,12 @@ def rescrape(article_id, *, preview_only=False):
         }
     )
     if not text_changed and not meta_changed and not embed_changed:
-        return {"article_id": article_id, "changed": False, "reembedded": False,
-                "paywalled": a["paywalled"]}
+        return {
+            "article_id": article_id,
+            "changed": False,
+            "reembedded": False,
+            "paywalled": a["paywalled"],
+        }
     vec = embed(embedding_text(a)) if embed_changed else None
     with db() as c:
         c.execute(
@@ -258,8 +266,10 @@ def add_article(url, *, tags=None, added_by="agent", uid=None, **content):
 
 
 def save_alias(c, url, aid):
-    c.execute("INSERT INTO article_url_aliases VALUES (%s,%s) ON CONFLICT DO NOTHING",
-              (identity_urls(url)[0], aid))
+    c.execute(
+        "INSERT INTO article_url_aliases VALUES (%s,%s) ON CONFLICT DO NOTHING",
+        (identity_urls(url)[0], aid),
+    )
 
 
 def create_tag(slug, name, description):
@@ -378,21 +388,29 @@ def reviews(limit):
 
 def list_tags(uid=None):
     with db() as c:
-        return all_rows(c, """SELECT t.slug,t.name,t.description,count(DISTINCT x.article_id) article_count
+        return all_rows(
+            c,
+            """SELECT t.slug,t.name,t.description,count(DISTINCT x.article_id) article_count
           FROM tags t LEFT JOIN article_tags x ON t.id=x.tag_id AND (%(uid)s::bigint IS NULL OR EXISTS(
             SELECT 1 FROM user_articles ua WHERE ua.article_id=x.article_id
             AND ua.user_id=%(uid)s AND ua.removed_at IS NULL))
-          GROUP BY t.id ORDER BY t.slug""", {"uid": uid})
+          GROUP BY t.id ORDER BY t.slug""",
+            {"uid": uid},
+        )
 
 
 def list_articles(cursor=None, limit=50, uid=None, *, include_tags=False):
-    membership = ("JOIN user_articles ua ON ua.article_id=a.id AND ua.user_id=%s "
-                  "AND ua.removed_at IS NULL") if uid is not None else ""
+    membership = (
+        ("JOIN user_articles ua ON ua.article_id=a.id AND ua.user_id=%s AND ua.removed_at IS NULL")
+        if uid is not None
+        else ""
+    )
     cols = f"{CARD},{TAGS}" if include_tags else CARD
     args = (cursor if cursor is not None else 2**63 - 1, check_limit(limit) + 1)
     with db() as c:
         rows = all_rows(
-            c, f"SELECT {cols} FROM articles a {membership} WHERE a.id<%s ORDER BY a.id DESC LIMIT %s",
+            c,
+            f"SELECT {cols} FROM articles a {membership} WHERE a.id<%s ORDER BY a.id DESC LIMIT %s",
             (uid, *args) if uid is not None else args,
         )
         return {
@@ -407,15 +425,21 @@ def search(query, limit=10, exclude=None, *, uid=None, mode="semantic", scope="r
     if not q and not author:
         raise ValueError("Enter a search term")
     args = {
-        "uid": uid, "exclude": exclude, "limit": check_limit(limit), "author": author,
-        "q": q, "pattern": "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
+        "uid": uid,
+        "exclude": exclude,
+        "limit": check_limit(limit),
+        "author": author,
+        "q": q,
+        "pattern": "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
     }
     filters = []
     if uid is not None:
         filters.append("""EXISTS (SELECT 1 FROM user_articles ua WHERE ua.article_id=a.id
                                AND ua.user_id=%(uid)s AND ua.removed_at IS NULL)""")
     if exclude is not None:
-        filters.append("NOT EXISTS (SELECT 1 FROM views WHERE article_id=a.id AND user_id=%(exclude)s)")
+        filters.append(
+            "NOT EXISTS (SELECT 1 FROM views WHERE article_id=a.id AND user_id=%(exclude)s)"
+        )
     if scope == "recent":
         filters.append("EXISTS (SELECT 1 FROM views WHERE article_id=a.id AND user_id=%(uid)s)")
     if author:
@@ -453,7 +477,11 @@ def search(query, limit=10, exclude=None, *, uid=None, mode="semantic", scope="r
 def highlights(c, uid, aid):
     return all_rows(
         c,
-        "SELECT * FROM highlights WHERE user_id=%s AND article_id=%s ORDER BY start_offset",
+        """SELECT h.* FROM highlights h JOIN articles a ON a.id=h.article_id
+           WHERE h.user_id=%s AND h.article_id=%s
+           AND (NOT a.paywalled OR h.quote=substring(a.content_text, h.start_offset+1,
+                                                      h.end_offset-h.start_offset))
+           ORDER BY h.start_offset""",
         (uid, aid),
     )
 
@@ -472,14 +500,16 @@ def detail(article_id, include_content=False, uid=None, *, include_text=False):
                 cols += ",content_text"
         if uid is not None:
             cols += ",r.value AS reaction,r.comment AS reaction_comment"
-            a = require(one(c, f"""{cols} FROM articles a
+            a = require(
+                one(
+                    c,
+                    f"""{cols} FROM articles a
                 JOIN user_articles ua ON ua.article_id=a.id AND ua.removed_at IS NULL
                 LEFT JOIN reactions r ON r.article_id=a.id AND r.user_id=ua.user_id
-                WHERE ua.user_id=%s AND a.id=%s""", (uid, article_id)))
+                WHERE ua.user_id=%s AND a.id=%s""",
+                    (uid, article_id),
+                )
+            )
             a["highlights"] = highlights(c, uid, article_id)
-            if a["paywalled"]:
-                text = one(c, "SELECT content_text FROM articles WHERE id=%s", (article_id,))["content_text"]
-                a["highlights"] = [h for h in a["highlights"]
-                                   if text[h["start_offset"]:h["end_offset"]] == h["quote"]]
             return a
         return require(one(c, f"{cols} FROM articles a WHERE a.id=%s", (article_id,)))

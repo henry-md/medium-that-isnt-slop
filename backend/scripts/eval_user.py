@@ -20,8 +20,12 @@ def credential(path):
 
 
 def client(base, path):
-    return httpx.Client(base_url=base, headers={"Authorization": "Bearer " + credential(path)},
-                        timeout=45, trust_env=False)
+    return httpx.Client(
+        base_url=base,
+        headers={"Authorization": "Bearer " + credential(path)},
+        timeout=45,
+        trust_env=False,
+    )
 
 
 def write_new_token(path):
@@ -77,7 +81,9 @@ def main():
             raise SystemExit("Seed needs four CS articles and two other articles")
         likes = sorted(cs, key=lambda a: (not bool(a.get("author")), a["id"]))[:5]
         dislikes = other[:2]
-        chosen = list({a["id"]: a for a in likes + dislikes + other[:8] + cs[:18] + catalog}.values())[:25]
+        chosen = list(
+            {a["id"]: a for a in likes + dislikes + other[:8] + cs[:18] + catalog}.values()
+        )[:25]
         ids = [a["id"] for a in chosen]
         admin.put("/api/eval/seed", json={"article_ids": ids}).raise_for_status()
     with client(args.base, args.token_file) as device:
@@ -86,7 +92,9 @@ def main():
             (dislikes, -1, "I am looking for computer science and programming topics."),
         ):
             for a in entries:
-                device.put(f"/api/articles/{a['id']}/reaction", json={"value": value, "comment": comment}).raise_for_status()
+                device.put(
+                    f"/api/articles/{a['id']}/reaction", json={"value": value, "comment": comment}
+                ).raise_for_status()
     print("Seeded IDs:", sorted(ids))
     for name, entries in [("Liked", likes), ("Disliked", dislikes)]:
         print(name, [(a["id"], a["title"], a.get("author")) for a in entries])

@@ -26,9 +26,19 @@ mcp = FastMCP(
 
 
 SCOPED_TOOLS = {
-    "get_status", "get_user_signals", "list_tags", "add_article", "add_articles_bulk",
-    "set_user_liked_tags", "push_recommendations", "search_articles", "get_article",
-    "list_articles", "remove_articles", "display_articles_in_chat", "discover_author_articles",
+    "get_status",
+    "get_user_signals",
+    "list_tags",
+    "add_article",
+    "add_articles_bulk",
+    "set_user_liked_tags",
+    "push_recommendations",
+    "search_articles",
+    "get_article",
+    "list_articles",
+    "remove_articles",
+    "display_articles_in_chat",
+    "discover_author_articles",
 }
 
 
@@ -177,15 +187,20 @@ class Pick(BaseModel):
 
 
 @tool
-def push_recommendations(items: list[Pick], user_id: int | None = None, replace: bool = True) -> dict[str, Any]:
+def push_recommendations(
+    items: list[Pick], user_id: int | None = None, replace: bool = True
+) -> dict[str, Any]:
     """Queue active articles in order, skipping removed and missing items. Set replace=false to append."""
     return discovery.push(library.require(selected_user(user_id)), items, replace)
 
 
 @tool
 def search_articles(
-    query: str = "", limit: int = 10, exclude_viewed_by_user_id: int | None = None,
-    user_id: int | None = None, author: str | None = None,
+    query: str = "",
+    limit: int = 10,
+    exclude_viewed_by_user_id: int | None = None,
+    user_id: int | None = None,
+    author: str | None = None,
 ) -> list[dict]:
     """Search the active library by meaning, optionally filtering by exact author.
     Use discover_author_articles for public work outside the library."""
@@ -201,13 +216,17 @@ def get_article(article_id: int, include_content: bool = False) -> dict[str, Any
 
 
 @tool
-def list_articles(cursor: int | None = None, limit: int = 50, user_id: int | None = None) -> dict[str, Any]:
+def list_articles(
+    cursor: int | None = None, limit: int = 50, user_id: int | None = None
+) -> dict[str, Any]:
     """Page through article metadata newest ID first. Pass next_cursor for the next page."""
     return library.list_articles(cursor, limit, selected_user(user_id), include_tags=True)
 
 
 @tool
-def remove_articles(article_ids: list[int], user_id: int | None = None, reason: str | None = None) -> dict[str, Any]:
+def remove_articles(
+    article_ids: list[int], user_id: int | None = None, reason: str | None = None
+) -> dict[str, Any]:
     """Soft-remove articles from this library. To keep only likes, page through list_articles
     and preserve IDs from get_user_signals.likes. Check article_count before and after adding
     toward a requested target. Removed articles cannot be re-added."""
@@ -215,8 +234,9 @@ def remove_articles(article_ids: list[int], user_id: int | None = None, reason: 
 
 
 @tool
-def display_articles_in_chat(article_ids: list[int] | None = None, urls: list[str] | None = None,
-                             note: str | None = None) -> dict[str, Any]:
+def display_articles_in_chat(
+    article_ids: list[int] | None = None, urls: list[str] | None = None, note: str | None = None
+) -> dict[str, Any]:
     """Attach tappable cards to this turn from collection IDs or public URLs. Creates no library
     entries. For author questions, use this without calling add_article or push_recommendations."""
     grant = chat.chat_scope.get()
@@ -226,13 +246,14 @@ def display_articles_in_chat(article_ids: list[int] | None = None, urls: list[st
 
 
 @tool
-def discover_author_articles(author: str | None = None, url: str | None = None,
-                             limit: int = 10, user_id: int | None = None) -> list[dict]:
+def discover_author_articles(
+    author: str | None = None, url: str | None = None, limit: int = 10, user_id: int | None = None
+) -> list[dict]:
     """Find other work by an author or public article/profile URL, ranked by this user's interests.
     Saves nothing. Send the best candidate URLs to display_articles_in_chat and explain the fit."""
     from .authors import discover
-    return discover(library.require(selected_user(user_id)), author, url, limit)
 
+    return discover(library.require(selected_user(user_id)), author, url, limit)
 
 
 @tool
@@ -273,12 +294,17 @@ def backfill_medium_previews(after_id: int = 0, limit: int = 10) -> dict[str, An
     """Master-only. Inspect Medium links and Medium-style post URLs and trim confirmed
     member stories to the public preview. Keeps article IDs and all user rows."""
     from .db import all_rows
+
     if not 1 <= limit <= 20:
         raise ValueError("Limit must be between 1 and 20")
     with db() as c:
-        rows = all_rows(c, """SELECT id FROM articles WHERE id>%s
+        rows = all_rows(
+            c,
+            """SELECT id FROM articles WHERE id>%s
             AND (source_domain='medium.com' OR source_domain LIKE '%%.medium.com'
-                 OR url ~ '-[a-f0-9]{12}([/?]|$)') ORDER BY id LIMIT %s""", (after_id, limit))
+                 OR url ~ '-[a-f0-9]{12}([/?]|$)') ORDER BY id LIMIT %s""",
+            (after_id, limit),
+        )
     results = []
     for row in rows:
         try:

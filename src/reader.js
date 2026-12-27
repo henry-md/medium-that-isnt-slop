@@ -3,7 +3,6 @@ import { account, api } from './config.js'
 import { $, escapeText as esc, icon, loading, toast, confirmAction, run } from './ui.js'
 import { paint, selectionData } from './anchors.js'
 import {
-  prefetchAfterOpen,
   resolveForwardPick,
   transitionDirection,
 } from './swipe.js'
@@ -245,33 +244,28 @@ function render(item) {
 }
 
 const isGrokPick = (item) => String(item?.reason || '').startsWith('Picked by Grok')
-// When the app returns to the foreground, refresh a prefetched fallback pick so a queue the
-// agent pushed in the meantime is used for the next swipe.
-document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState !== 'visible' || !prefetch || changing) return
-  const pending = prefetch
-  const item = await pending.catch(() => null)
-  if (prefetch === pending && item && !isGrokPick(item)) {
-    prefetch = null
-    localStorage.removeItem(key + '-next')
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || changing) return
+  prefetch = null
+  if (!panel.hidden) {
+    run(() => startReader(null, true))
     prime()
   }
 })
 async function requestNext(after) {
-  const a = await api('/next?peek=true' + (after ? '&after_article_id=' + after : ''))
+  const query = new URLSearchParams({ peek: 'true' })
+  if (after) query.set('after_article_id', after)
+  for (const { item } of stack.slice(-15)) query.append('skip_id', item.id)
+  let a = await api('/next?' + query)
+  if (!a && query.has('skip_id')) {
+    query.delete('skip_id')
+    a = await api('/next?' + query)
+  }
   if (a?.image_url) new Image().src = a.image_url
   return a
 }
 function prime() {
-  if (prefetch || !current) return
-  const id = current.id
-  prefetch = requestNext(id)
-    .then((item) => {
-      if (item)
-        localStorage.setItem(key + '-next', JSON.stringify({ id: item.id, reason: item.reason }))
-      return item
-    })
-    .catch(() => null)
+  if (!prefetch && current) prefetch = requestNext(current.id).catch(() => null)
 }
 async function show(item, scroll = 0) {
   pen = false
@@ -300,8 +294,20 @@ async function show(item, scroll = 0) {
   prime()
   updateViewClock()
 }
-export async function startReader(prefetched) {
-  if (current) return
+export async function startReader(prefetched, refresh = false) {
+  if (current) {
+    if (!refresh) return
+    const item = current
+    try {
+      await api(path(item.id))
+      return
+    } catch (error) {
+      if (error.status !== 404) throw error
+      if (current !== item) return
+      prefetch = null
+      await show(null)
+    }
+  }
   article.innerHTML = loading
   const saved = localStorage.getItem(key)
   if (!saved) return show(await requestNext())
@@ -311,17 +317,6 @@ export async function startReader(prefetched) {
         ? prefetched
         : await api(path(saved))
     item.reason = localStorage.getItem(key + '-reason')
-    let queued = JSON.parse(localStorage.getItem(key + '-next') || 'null')
-    // Only a Grok pick was consumed server-side; a fallback pick may be stale after an agent
-    // pushed a new queue, so drop it and ask /api/next again.
-    if (queued && !isGrokPick(queued)) {
-      localStorage.removeItem(key + '-next')
-      queued = null
-    }
-    if (queued && queued.id !== item.id)
-      prefetch = api(path(queued.id))
-        .then((a) => ({ ...a, reason: queued.reason }))
-        .catch(() => null)
     await show(item, Number(localStorage.getItem(key + '-scroll')))
   } catch (e) {
     if (e.status !== 404) throw e
@@ -338,10 +333,7 @@ export function syncReader() {
 export async function openStory(id) {
   const item = await api(path(id))
   if (current && current.id !== id) stack.push({ item: current, scroll: panel.scrollTop })
-  // Drop any in-flight next pick when jumping via Recent/Search so prime() targets this story.
-  prefetchAfterOpen(id, JSON.parse(localStorage.getItem(key + '-next') || 'null'))
   prefetch = null
-  localStorage.removeItem(key + '-next')
   await show(item)
 }
 export async function removeStory(id) {
@@ -349,7 +341,6 @@ export async function removeStory(id) {
   for (let i = stack.length - 1; i >= 0; i--)
     if (stack[i].item.id === id) stack.splice(i, 1)
   prefetch = null
-  localStorage.removeItem(key + '-next')
   document.dispatchEvent(new CustomEvent('collectionchange', { detail: { id, count: result.article_count } }))
   if (current?.id === id) {
     await show(null)
@@ -390,19 +381,19 @@ async function advance(back = false) {
       const pending = prefetch || requestNext(current.id)
       const exit = slide(from, `translateX(${direction * 100}%)`, duration, 'ease-in')
       const first = await pending.catch(() => null)
-      let item = resolveForwardPick(current.id, first, null)
-      // A heuristic fallback may have been prefetched before the agent pushed a new
-      // queue. Prefer a fresh /next so Grok picks win without requiring a relaunch.
-      if (!item || !isGrokPick(item)) {
-        const fresh = await requestNext(current.id).catch(() => null)
-        item = resolveForwardPick(current.id, fresh, item)
+      let item = null
+      if (isGrokPick(first)) {
+        const active = await api(path(first.id)).catch(() => null)
+        if (active) item = { ...active, reason: first.reason }
       }
-      if (!item)
-        item = resolveForwardPick(current.id, await requestNext(current.id).catch(() => null), null)
+      if (!item) {
+        // Refresh the selection to pick up new recommendations and collection changes.
+        const fresh = await requestNext(current.id).catch(() => undefined)
+        item = resolveForwardPick(current.id, fresh, fresh === undefined ? first : null)
+      }
       await exit
       if (!item) {
         prefetch = null
-        localStorage.removeItem(key + '-next')
         toast('You’re all caught up.')
         await slide(
           article.style.transform || `translateX(${direction * 100}%)`,
@@ -415,13 +406,11 @@ async function advance(back = false) {
       next = { item, scroll: 0 }
       stack.push({ item: current, scroll: panel.scrollTop })
       prefetch = null
-      localStorage.removeItem(key + '-next')
     }
     if (back) {
       await slide(from, `translateX(${direction * 100}%)`, duration, 'ease-in')
       // History restore needs a fresh /next for this article, not the abandoned forward pick.
       prefetch = null
-      localStorage.removeItem(key + '-next')
     }
     // Park the incoming article off-screen before swapping HTML to avoid a center flash.
     article.style.transform = `translateX(${-direction * 100}%)`
