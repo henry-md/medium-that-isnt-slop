@@ -3,7 +3,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Query
 from pydantic import BaseModel, Field
 
-from . import discovery, library, webhooks
+from . import collections, discovery, library, webhooks
 from .auth import Admin, User, pairing_code, register
 from .db import db, one
 from .embeddings import embed
@@ -21,6 +21,7 @@ class Profile(BaseModel):
 
 class Reaction(BaseModel):
     value: Literal[-1, 1]
+    comment: str | None = Field(default=None, max_length=2000)
 
 
 class Highlight(BaseModel):
@@ -110,18 +111,24 @@ def article(article_id: int, u: User):
 
 @router.put("/articles/{article_id}/reaction")
 def react(article_id: int, body: Reaction, u: User):
+    comment = (body.comment or "").strip() or None
+    vec = embed(comment) if comment else None
+    update_comment = "comment" in body.model_fields_set
     with db() as c:
-        return one(
-            c,
-            """INSERT INTO reactions(user_id,article_id,value) VALUES (%s,%s,%s)
-        ON CONFLICT(user_id,article_id) DO UPDATE SET value=excluded.value,updated_at=now() RETURNING value""",
-            (u["id"], article_id, body.value),
-        )
+        collections.require_active(c, u["id"], article_id)
+        return one(c, """INSERT INTO reactions(user_id,article_id,value,comment,comment_embedding)
+          VALUES (%s,%s,%s,%s,%s) ON CONFLICT(user_id,article_id) DO UPDATE SET
+            value=excluded.value,updated_at=now(),
+            comment=CASE WHEN %s THEN excluded.comment ELSE reactions.comment END,
+            comment_embedding=CASE WHEN %s THEN excluded.comment_embedding ELSE reactions.comment_embedding END
+          RETURNING value,comment""",
+          (u["id"], article_id, body.value, comment, vec, update_comment, update_comment))
 
 
 @router.delete("/articles/{article_id}/reaction")
 def unreact(article_id: int, u: User):
     with db() as c:
+        collections.require_active(c, u["id"], article_id)
         c.execute("DELETE FROM reactions WHERE article_id=%s AND user_id=%s", (article_id, u["id"]))
         return {"value": None}
 
@@ -129,12 +136,14 @@ def unreact(article_id: int, u: User):
 @router.get("/articles/{article_id}/highlights")
 def marks(article_id: int, u: User):
     with db() as c:
+        collections.require_active(c, u["id"], article_id)
         return library.highlights(c, u["id"], article_id)
 
 
 @router.post("/articles/{article_id}/highlights")
 def highlight(article_id: int, body: Highlight, u: User):
     with db() as c:
+        collections.require_active(c, u["id"], article_id)
         text = require(one(c, "SELECT content_text FROM articles WHERE id=%s", (article_id,)))[
             "content_text"
         ]
@@ -174,6 +183,11 @@ def erase(mark_id: int, u: User):
 @router.post("/articles/{article_id}/view")
 def view(article_id: int, body: View, u: User):
     with db() as c:
+        collections.require_active(c, u["id"], article_id)
+        if not body.opened:
+            return one(c, """UPDATE views SET max_scroll_pct=greatest(max_scroll_pct,%s)
+                   WHERE user_id=%s AND article_id=%s RETURNING view_count,max_scroll_pct""",
+                       (body.scroll_pct, u["id"], article_id))
         return one(
             c,
             """INSERT INTO views(user_id,article_id,max_scroll_pct) VALUES (%s,%s,%s)
@@ -196,28 +210,50 @@ def tags(u: User):
 
 
 @router.get("/search")
-def find(q: str, u: User, limit: int = 10):
-    return library.search(q, limit)
+def find(q: str, u: User, limit: int = 10, mode: Literal["fuzzy", "semantic"] = "semantic",
+         scope: Literal["read", "recent"] = "read"):
+    return library.search(q, limit, uid=u["id"], mode=mode, scope=scope)
+
+
+@router.get("/articles")
+def collection(u: User, cursor: int | None = None, limit: int = 50):
+    return library.list_articles(cursor, limit, u["id"])
+
+
+@router.post("/articles")
+def add_to_collection(body: NewArticle, u: User):
+    return library.add_article(body.url, added_by="admin" if u["is_admin"] else "agent", uid=u["id"])
+
+
+@router.delete("/articles/{article_id}")
+def remove_from_collection(article_id: int, u: User):
+    return collections.remove(u["id"], [article_id])
+
+
+@router.get("/collection")
+def collection_count(u: User):
+    with db() as c:
+        return {"article_count": collections.active_count(c, u["id"])}
 
 
 @router.get("/admin/stats")
 def stats(u: Admin):
-    return discovery.status(True)
+    return discovery.status(True, u["id"])
 
 
 @router.put("/admin/target")
 def target(body: Target, u: Admin, background: BackgroundTasks):
-    return webhooks.set_target(body.target_count, background)
+    return webhooks.set_target(u["id"], body.target_count, background)
 
 
 @router.get("/admin/articles")
 def browse(u: Admin, cursor: int | None = None, limit: int = 50):
-    return library.list_articles(cursor, limit)
+    return library.list_articles(cursor, limit, u["id"])
 
 
 @router.post("/admin/articles")
 def add(body: NewArticle, u: Admin):
-    return library.add_article(body.url, added_by="admin")
+    return library.add_article(body.url, added_by="admin", uid=u["id"])
 
 
 @router.post("/admin/tags")

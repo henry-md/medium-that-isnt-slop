@@ -1,25 +1,34 @@
 from uuid import uuid4
 
+from .collections import TASTE, primary_user
 from .db import all_rows, db, one
 from .library import CARD, TAGS, check_limit, require, tag_ids
 from .webhooks import last_delivery
 
 
-def status(admin=False):
+def status(admin=False, uid=None, *, scoped=False):
     with db() as c:
-        stats = one(
-            c,
-            """SELECT count(*) article_count,
-            (SELECT value FROM settings WHERE key='target_count') target_count,
+        uid = uid if uid is not None else primary_user(c)
+        stats = one(c, """WITH active AS (
+              SELECT a.id,a.tag_status FROM articles a
+              WHERE %(uid)s::bigint IS NULL OR EXISTS (
+                SELECT 1 FROM user_articles ua
+                WHERE ua.user_id=%(uid)s AND ua.article_id=a.id AND ua.removed_at IS NULL
+              )
+            )
+            SELECT count(*) article_count,coalesce(
+                (SELECT target_count FROM users WHERE id=%(uid)s),
+                (SELECT value::text::int FROM settings WHERE key='target_count')) target_count,
             count(*) FILTER (WHERE tag_status='untagged') untagged_count,
             count(*) FILTER (WHERE tag_status='needs_review') needs_review_count,
-            (SELECT count(*) FROM tag_backfill_queue WHERE status='pending') backfill_pending,
-            (SELECT count(*) FROM users) users,(SELECT count(*) FROM tags) tags_count FROM articles""",
-        )
-        stats["target_count"] = int(stats["target_count"])
+            (SELECT count(*) FROM tag_backfill_queue JOIN active ON active.id=article_id
+             WHERE status='pending') backfill_pending,
+            (SELECT count(*) FROM tags) tags_count FROM active""", {"uid": uid})
         stats["needed"] = max(0, stats["target_count"] - stats["article_count"])
+        if not scoped:
+            stats["users"] = one(c, "SELECT count(*) n FROM users")["n"]
         if admin:
-            stats["last_webhook_delivery"] = last_delivery(c)
+            stats["last_webhook_delivery"] = last_delivery(c, uid)
         return stats
 
 
@@ -56,7 +65,9 @@ def recent(c, uid, limit, offset=0):
     return all_rows(
         c,
         f"""SELECT {CARD},v.article_id,v.last_viewed_at,v.view_count,v.max_scroll_pct
-                   FROM views v JOIN articles a ON a.id=v.article_id WHERE user_id=%s
+                   FROM views v JOIN articles a ON a.id=v.article_id
+                   JOIN user_articles ua ON ua.article_id=a.id AND ua.user_id=v.user_id
+                   WHERE v.user_id=%s AND ua.removed_at IS NULL
                    ORDER BY v.last_viewed_at DESC,v.article_id DESC LIMIT %s OFFSET %s""",
         (uid, check_limit(limit), offset),
     )
@@ -64,7 +75,9 @@ def recent(c, uid, limit, offset=0):
 
 ELIGIBLE = """NOT EXISTS (SELECT FROM views v WHERE v.user_id=%(uid)s AND v.article_id=a.id)
  AND NOT EXISTS (SELECT FROM reactions r WHERE r.user_id=%(uid)s AND r.article_id=a.id AND r.value=-1)
- AND a.status='ready'"""
+ AND EXISTS (SELECT 1 FROM user_articles ua WHERE ua.user_id=%(uid)s
+             AND ua.article_id=a.id AND ua.removed_at IS NULL)
+ AND a.status='ready' """
 
 # Pending queue rows for viewed/disliked (or non-ready) articles are dead weight: /next skips
 # them forever and replace=False cannot re-queue the same article_id (unique waiting index).
@@ -79,15 +92,23 @@ def signals(uid, limit):
         for value, key in [(1, "likes"), (-1, "dislikes")]:
             data[key] = all_rows(
                 c,
-                f"""SELECT article_id,title,url,{TAGS} FROM reactions r
-              JOIN articles a ON a.id=r.article_id WHERE user_id=%s AND value=%s
+                f"""SELECT r.article_id,title,url,r.comment,{TAGS} FROM reactions r
+              JOIN articles a ON a.id=r.article_id JOIN user_articles ua USING (user_id,article_id)
+              WHERE r.user_id=%s AND value=%s AND ua.removed_at IS NULL
               ORDER BY updated_at DESC LIMIT %s""",
                 (uid, value, check_limit(limit)),
             )
+        data["removed"] = all_rows(
+            c, f"""SELECT ua.article_id,title,url,removed_at,removed_reason,{TAGS}
+                   FROM user_articles ua JOIN articles a ON a.id=ua.article_id
+                   WHERE ua.user_id=%s AND ua.removed_at IS NOT NULL
+                   ORDER BY removed_at DESC,ua.article_id LIMIT %s""", (uid, limit),
+        )
         data["highlights"] = all_rows(
             c,
-            """SELECT article_id,title,quote,note FROM highlights h
-            JOIN articles a ON a.id=h.article_id WHERE user_id=%s ORDER BY h.created_at DESC LIMIT %s""",
+            """SELECT h.article_id,title,quote,note FROM highlights h
+            JOIN articles a ON a.id=h.article_id JOIN user_articles ua USING(user_id,article_id)
+            WHERE h.user_id=%s AND ua.removed_at IS NULL ORDER BY h.created_at DESC LIMIT %s""",
             (uid, limit),
         )
         data["recently_viewed"] = recent(c, uid, limit)
@@ -117,7 +138,14 @@ def push(uid, items, replace):
             "SELECT coalesce(max(position),0) n FROM recommendations WHERE user_id=%s AND consumed_at IS NULL",
             (uid,),
         )["n"]
+        queued, skipped = 0, []
         for pos, item in enumerate(items, start + 1):
+            member = one(c, "SELECT removed_at FROM user_articles WHERE user_id=%s AND article_id=%s",
+                         (uid, item.article_id))
+            if not member or member["removed_at"]:
+                skipped.append({"article_id": item.article_id, "skipped":
+                                "removed_by_user" if member else "not_in_collection"})
+                continue
             if not one(
                 c,
                 """INSERT INTO recommendations(user_id,article_id,position,reason,batch_id)
@@ -125,19 +153,12 @@ def push(uid, items, replace):
                 (uid, pos, item.reason, batch, item.article_id),
             ):
                 raise ValueError("Missing article or duplicate recommendation")
-        return {"queued": len(items), "batch_id": str(batch)}
+            queued += 1
+        return {"queued": queued, "batch_id": str(batch), **({"skipped": skipped} if skipped else {})}
 
 
 # pgvector 0.5 supports elementwise multiplication. Cosine distance normalizes the mean.
-RANKING_CORE = f"""WITH taste AS (
-    SELECT avg(signal) AS center FROM (
-      SELECT a.embedding * array_fill(value::real,ARRAY[384])::vector AS signal
-        FROM reactions r JOIN articles a ON a.id=r.article_id WHERE user_id=%(uid)s
-      UNION ALL SELECT preferences_embedding FROM users WHERE id=%(uid)s
-      UNION ALL SELECT t.embedding * array_fill(weight,ARRAY[384])::vector
-        FROM user_liked_tags l JOIN tags t ON l.tag_id=t.id WHERE user_id=%(uid)s
-    ) signals
-), recent_sources AS (
+RANKING_CORE = f"""WITH {TASTE}, recent_sources AS (
     SELECT source_domain FROM views JOIN articles a ON article_id=a.id WHERE user_id=%(uid)s
     ORDER BY last_viewed_at DESC LIMIT 3
 )
