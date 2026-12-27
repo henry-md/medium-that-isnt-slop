@@ -1,7 +1,7 @@
-const development = navigator.userAgent.includes('NotSlopSimulator')
-  ? 'http://127.0.0.1:8787'
-  : 'http://192.168.1.171:8787'
-export const server = localStorage.server || development
+// Production backend on Railway. Override in Profile > Server (e.g. http://<mac-lan-ip>:8787 for local dev).
+export const production = 'https://backend-production-cbc05716.up.railway.app'
+const fallback = navigator.userAgent.includes('NotSlopSimulator') ? 'http://127.0.0.1:8787' : production
+export const server = localStorage.server || fallback
 export const account = 'reader:' + server + ':'
 export const session = {
   get token() {
