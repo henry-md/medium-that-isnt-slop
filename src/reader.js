@@ -1,6 +1,13 @@
 import { account, api } from './config.js'
 import { $, escapeText as esc, icon, loading, toast, confirmAction, run } from './ui.js'
 import { paint, selectionData } from './anchors.js'
+import {
+  classifyAxis,
+  shouldAdvance,
+  prefetchAfterOpen,
+  resolveForwardPick,
+  transitionDirection,
+} from './swipe.js'
 
 const panel = $('#read'),
   article = $('article'),
@@ -14,11 +21,35 @@ let current,
   scrollTimer,
   lastSent = 0
 const stack = []
+let blockClick
+function suppressClick() {
+  clearTimeout(blockClick)
+  const block = (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  panel.addEventListener('click', block, true)
+  blockClick = setTimeout(() => panel.removeEventListener('click', block, true), 450)
+}
 const key = account + 'current'
 const path = (id) => '/articles/' + id
 const depth = () =>
   Math.round((100 * panel.scrollTop) / Math.max(1, panel.scrollHeight - panel.clientHeight))
 const progress = () => ($('#progress').style.width = (panel.hidden ? 0 : depth()) + '%')
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+async function slide(from, to, duration, easing = 'ease-in-out') {
+  if (!duration) {
+    article.style.transform = to === 'none' ? '' : to
+    return
+  }
+  await article.animate([{ transform: from }, { transform: to }], {
+    duration,
+    easing,
+    fill: 'forwards',
+  }).finished
+  article.style.transform = to === 'none' ? '' : to
+  article.getAnimations().forEach((a) => a.cancel())
+}
 
 function saveView(a, opened = false) {
   const scroll_pct = Math.min(100, Math.max(0, depth()))
@@ -85,14 +116,36 @@ bar.onclick = (event) => {
   })
 }
 
+function restoreScroll(y) {
+  panel.scrollTop = y
+  progress()
+  const imgs = [...article.querySelectorAll('img')].filter((img) => !img.complete)
+  if (!imgs.length) return
+  let left = imgs.length
+  const settle = () => {
+    if (--left > 0) return
+    // Images can grow the page after the first paint; keep the saved reading spot.
+    if (Math.abs(panel.scrollTop - y) > 2) panel.scrollTop = y
+    progress()
+  }
+  for (const img of imgs) {
+    img.addEventListener('load', settle, { once: true })
+    img.addEventListener('error', settle, { once: true })
+  }
+}
 function renderMarks() {
   const root = $('.copy')
   root.innerHTML = current.content_html
   root.classList.toggle('plain', root.textContent !== current.content_text)
   if (root.classList.contains('plain')) root.textContent = current.content_text
+  // Drop empty scraped shells that survive sanitation but add vertical junk.
+  root.querySelectorAll('p,figure,blockquote').forEach((el) => {
+    if (!el.textContent.trim() && !el.querySelector('img')) el.remove()
+  })
   paint(root, current.highlights)
   root.querySelectorAll('img').forEach((image) => {
     image.loading = 'lazy'
+    image.draggable = false
     image.onerror = () => (image.hidden = true)
   })
 }
@@ -100,7 +153,7 @@ function render(item) {
   const byline = item.author ? esc(item.author.replaceAll('; ', ' & ')) : esc(item.source_domain)
   const reason = item.reason || 'From the library'
   article.innerHTML = `
-    <div class="hero">${item.image_url ? `<img alt="" src="${esc(item.image_url)}">` : ''}
+    <div class="hero">${item.image_url ? `<img alt="" draggable="false" src="${esc(item.image_url)}">` : ''}
       <div class="cover"><i></i><i></i><i></i><span>${esc(item.source_domain)}</span></div></div>
     <div class="paper">
       <div class="source"><span>${esc(item.source_domain)}</span> · ${item.reading_minutes} min read</div>
@@ -164,8 +217,7 @@ async function show(item, scroll = 0) {
   localStorage.setItem(key + '-reason', item.reason || '')
   actions()
   render(item)
-  panel.scrollTop = scroll
-  progress()
+  restoreScroll(scroll)
   await saveView(item, true)
   prime()
 }
@@ -203,11 +255,10 @@ export function syncReader() {
 export async function openStory(id) {
   const item = await api(path(id))
   if (current && current.id !== id) stack.push({ item: current, scroll: panel.scrollTop })
-  const next = JSON.parse(localStorage.getItem(key + '-next') || 'null')
-  if (next?.id === id) {
-    prefetch = null
-    localStorage.removeItem(key + '-next')
-  }
+  // Drop any in-flight next pick when jumping via Recent/Search so prime() targets this story.
+  prefetchAfterOpen(id, JSON.parse(localStorage.getItem(key + '-next') || 'null'))
+  prefetch = null
+  localStorage.removeItem(key + '-next')
   await show(item)
 }
 async function advance(back = false) {
@@ -217,35 +268,50 @@ async function advance(back = false) {
     return
   }
   changing = true
+  const duration = reduced() ? 0 : 170
+  const direction = transitionDirection(back)
+  const from = article.style.transform || 'none'
   try {
-    const next = back
-      ? stack.pop()
-      : { item: (await prefetch) || (await requestNext(current.id)), scroll: 0 }
-    if (!next.item) {
-      prefetch = null
-      toast('You’re all caught up.')
-      return
-    }
-    if (!back) {
+    let next
+    if (back) {
+      next = stack.pop()
+    } else {
+      // Finish the exit while the next pick resolves so a slow /next never leaves a
+      // half-swiped article on screen.
+      const pending = prefetch || requestNext(current.id)
+      const exit = slide(from, `translateX(${direction * 100}%)`, duration, 'ease-in')
+      const first = await pending.catch(() => null)
+      let item = resolveForwardPick(current.id, first, null)
+      if (!item)
+        item = resolveForwardPick(current.id, await requestNext(current.id).catch(() => null), null)
+      await exit
+      if (!item) {
+        prefetch = null
+        localStorage.removeItem(key + '-next')
+        toast('You’re all caught up.')
+        await slide(
+          article.style.transform || `translateX(${direction * 100}%)`,
+          'none',
+          duration,
+          'ease-out',
+        )
+        return
+      }
+      next = { item, scroll: 0 }
       stack.push({ item: current, scroll: panel.scrollTop })
       prefetch = null
       localStorage.removeItem(key + '-next')
     }
-    const direction = back ? -1 : 1
-    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 170
-    await article.animate(
-      [
-        { transform: article.style.transform || 'none' },
-        { transform: `translateX(${direction * 100}%)` },
-      ],
-      { duration, easing: 'ease-in' },
-    ).finished
-    article.style.transform = ''
+    if (back) {
+      await slide(from, `translateX(${direction * 100}%)`, duration, 'ease-in')
+      // History restore needs a fresh /next for this article, not the abandoned forward pick.
+      prefetch = null
+      localStorage.removeItem(key + '-next')
+    }
+    // Park the incoming article off-screen before swapping HTML to avoid a center flash.
+    article.style.transform = `translateX(${-direction * 100}%)`
     const shown = show(next.item, next.scroll)
-    article.animate([{ transform: `translateX(${-direction * 100}%)` }, { transform: 'none' }], {
-      duration,
-      easing: 'ease-out',
-    })
+    await slide(`translateX(${-direction * 100}%)`, 'none', duration, 'ease-out')
     await shown
   } finally {
     changing = false
@@ -258,6 +324,8 @@ panel.addEventListener(
   'touchstart',
   (e) => {
     if (changing || e.touches.length !== 1 || !getSelection().isCollapsed) return
+    // Let native controls and text-selection handles own the gesture.
+    if (e.target.closest('a,button,input,textarea,mark')) return
     const { clientX: x, clientY: y } = e.touches[0]
     gesture = { x, y, t: performance.now(), dx: 0 }
   },
@@ -267,13 +335,19 @@ panel.addEventListener(
   'touchmove',
   (e) => {
     if (!gesture) return
+    if (!getSelection().isCollapsed) {
+      gesture = null
+      article.style.transform = ''
+      return
+    }
     const dx = e.touches[0].clientX - gesture.x,
       dy = e.touches[0].clientY - gesture.y
-    if (!gesture.dx && Math.abs(dy) > 9 && Math.abs(dy) >= Math.abs(dx) * 0.75) {
+    const axis = classifyAxis(dx, dy, gesture.dx !== 0)
+    if (axis === 'y') {
       gesture = null
       return
     }
-    if (gesture.dx || (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4)) {
+    if (axis === 'x') {
       if (e.cancelable) e.preventDefault()
       gesture.dx = dx
       article.style.transform = `translate3d(${dx}px,0,0)`
@@ -286,15 +360,12 @@ function endGesture(e) {
   const { dx, t } = gesture
   gesture = null
   if (!dx) return
-  if (
-    e.type === 'touchend' &&
-    (Math.abs(dx) > 80 || (Math.abs(dx) > 35 && Math.abs(dx) / (performance.now() - t) > 0.5)) &&
-    (dx > 0 || stack.length)
-  ) {
+  suppressClick()
+  if (e.type === 'touchend' && shouldAdvance(dx, performance.now() - t, stack.length > 0)) {
     run(() => advance(dx < 0))
   } else {
-    article.animate([{ transform: article.style.transform }, { transform: 'none' }], { duration: 170 })
-    article.style.transform = ''
+    const duration = reduced() ? 0 : 170
+    run(() => slide(article.style.transform || 'none', 'none', duration, 'ease-out'))
   }
 }
 panel.addEventListener('touchend', endGesture)
@@ -309,6 +380,10 @@ function offset(root, node, index) {
 document.addEventListener('selectionchange', () => {
   const s = getSelection(),
     root = $('.copy')
+  if (gesture && !s.isCollapsed) {
+    gesture = null
+    article.style.transform = ''
+  }
   floating.hidden = true
   if (!s.rangeCount || s.isCollapsed || panel.hidden || !root) return
   const r = s.getRangeAt(0)
