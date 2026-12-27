@@ -205,17 +205,30 @@ async function recent() {
 }
 function find() {
   const page = $('#find')
-  page.innerHTML = `<h1>Search</h1><form class="lookup"><input type="search" required placeholder="Search by topic" aria-label="Search by topic"><button class="primary">Go</button></form><div></div>`
+  page.innerHTML = `<h1>Search</h1><form class="lookup"><input type="search" required placeholder="Search by topic" aria-label="Search by topic" enterkeyhint="search" autocomplete="off"><button class="primary">Go</button></form><div></div>`
   const form = $('form', page),
     results = $('div', page)
   form.onsubmit = (e) => {
     e.preventDefault()
     const input = $('input', form)
     input.blur()
-    const query = encodeURIComponent(input.value.trim())
+    const term = input.value.trim()
+    if (!term) {
+      results.innerHTML = '<p>Enter a search term.</p>'
+      input.value = ''
+      input.focus()
+      return
+    }
+    const query = encodeURIComponent(term)
     results.innerHTML = loading
     run(async () => {
-      results.innerHTML = rows(await api('/search?q=' + query)) || '<p>No matching articles.</p>'
+      try {
+        results.innerHTML =
+          rows(await api('/search?q=' + query)) || '<p>No matching articles.</p>'
+      } catch (err) {
+        results.innerHTML = ''
+        throw err
+      }
     })
   }
   $('input', form).focus()
