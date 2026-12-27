@@ -282,6 +282,12 @@ async function advance(back = false) {
       const exit = slide(from, `translateX(${direction * 100}%)`, duration, 'ease-in')
       const first = await pending.catch(() => null)
       let item = resolveForwardPick(current.id, first, null)
+      // A heuristic fallback may have been prefetched before the agent pushed a new
+      // queue. Prefer a fresh /next so Grok picks win without requiring a relaunch.
+      if (!item || !isGrokPick(item)) {
+        const fresh = await requestNext(current.id).catch(() => null)
+        item = resolveForwardPick(current.id, fresh, item)
+      }
       if (!item)
         item = resolveForwardPick(current.id, await requestNext(current.id).catch(() => null), null)
       await exit

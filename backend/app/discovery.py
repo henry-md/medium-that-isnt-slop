@@ -68,6 +68,12 @@ ELIGIBLE = """NOT EXISTS (SELECT FROM views v WHERE v.user_id=%(uid)s AND v.arti
  AND NOT EXISTS (SELECT FROM reactions r WHERE r.user_id=%(uid)s AND r.article_id=a.id AND r.value=-1)
  AND a.status='ready'"""
 
+# Pending queue rows for viewed/disliked (or non-ready) articles are dead weight: /next skips
+# them forever and replace=False cannot re-queue the same article_id (unique waiting index).
+RETIRE_INELIGIBLE = f"""UPDATE recommendations q SET consumed_at=now()
+FROM articles a WHERE a.id=q.article_id AND q.user_id=%(uid)s AND q.consumed_at IS NULL
+AND NOT ({ELIGIBLE})"""
+
 
 def signals(uid, limit):
     with db() as c:
@@ -105,6 +111,9 @@ def push(uid, items, replace):
             c.execute(
                 "DELETE FROM recommendations WHERE user_id=%s AND consumed_at IS NULL", (uid,)
             )
+        else:
+            # Free article_ids that can never be served so an append can refresh them.
+            c.execute(RETIRE_INELIGIBLE, {"uid": uid})
         start = one(
             c,
             "SELECT coalesce(max(position),0) n FROM recommendations WHERE user_id=%s AND consumed_at IS NULL",
@@ -147,6 +156,7 @@ def upcoming(uid, limit=1, after=None, consume=False):
     with db() as c:
         if consume:
             c.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (uid,))
+            c.execute(RETIRE_INELIGIBLE, args)
         rows = all_rows(
             c,
             f"""SELECT {CARD},'Picked by Grok: '||q.reason reason,q.id queue_id
