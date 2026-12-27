@@ -1,0 +1,75 @@
+# Grok integration
+
+Use the official MCP SDK's streamable HTTP client at `<PUBLIC_BASE_URL>/mcp`. Set `Authorization: Bearer <SHARED_SECRET>` on every request and initialize the MCP session before listing or calling tools. The endpoint uses stateless HTTP and JSON responses. A device token cannot authorize MCP. Missing or wrong bearers return 401. For local automation use loopback. Use HTTPS across networks.
+
+## Tools
+
+Names in square brackets describe arrays. Limits range from 1 to 100. The Python SDK wraps a list result in `structuredContent.result`. Dictionary results are available directly as `structuredContent`. The working client in [mcp_smoke.py](../backend/scripts/mcp_smoke.py) handles both shapes.
+
+| Call | Result or effect |
+| --- | --- |
+| `get_status()` | Returns `article_count`, `target_count`, `needed`, `untagged_count`, `needs_review_count`, `backfill_pending`, `users` and `tags_count`. |
+| `list_users_preferences()` | Lists user ID, display name, preferences and admin flag for each account. |
+| `get_user_signals(user_id, limit=50)` | Preferences, likes and dislikes with article IDs, titles, URLs and tags, quotes and notes, recent views, weighted interests and remaining eligible queue count. |
+| `list_tags()` | Canonical slug, name, description and article count for every tag. |
+| `create_tag(slug, name, description)` | Creates and embeds a unique tag. Returns `tag` and `backfill` with `auto_attached` and `queued` counts. Queued candidates include provisional attachments. |
+| `add_article(url, title=None, author=None, content_html=None, content_text=None, image_url=None, published_at=None, excerpt=None, tags=None)` | A URL alone triggers server extraction. Supplied text or HTML needs a title and 150 words. HTML takes precedence. Use ISO dates and tag slugs. Returns `article_id`, `created`, `title`, `tags` and `word_count`. A duplicate preserves the existing article. |
+| `add_articles_bulk(urls)` | Up to 50 URLs, four jobs at once. Returns one result or error per URL in input order. |
+| `set_article_tags(article_id, tags, confidence=None)` | Replaces the assignment with one to three unique existing slugs. Confidence ranges from 0 to 1. Marks the article tagged and resolves outstanding suggestions. |
+| `list_untagged_or_backfill_queue(limit=50)` | Returns `untagged` and `needs_review` entries with ID, title, excerpt and current tags, plus `backfill` entries with queue ID, tag, article ID, title and similarity. |
+| `resolve_backfill_item(queue_id, accept)` | Accept or reject a single candidate. To change a full three-tag set, call `set_article_tags`. |
+| `set_user_liked_tags(user_id, tags)` | Replaces the list with objects containing `slug`, numeric `weight` and `reason`. An empty list clears it. |
+| `push_recommendations(user_id, items, replace=True)` | Each item has `article_id` and `reason`. Pass false to append. Returns the count queued and batch UUID. The reader prefixes the reason with "Picked by Grok". |
+| `search_articles(query, limit=10, exclude_viewed_by_user_id=None)` | Semantic matches with similarity. The optional user filter removes previous views. |
+| `get_article(article_id, include_content=False)` | Metadata and tag slugs. Set true to include sanitized HTML and plain text. |
+| `list_articles(cursor=None, limit=50)` | Lightweight `items` and `next_cursor`, newest ID first. Null marks the end. |
+
+Run `make mcp-smoke` from the repo root after registering a device. To target a deployed service, pass `BASE_URL=https://<your-domain>`. The script reads the owner-only file. It checks unauthenticated rejection and the tool inventory, imports two Paul Graham essays, updates tags, creates a uniquely suffixed Writing tag, replaces the first user's pending recommendations, consumes its pick through REST and reads status. It writes live data each run. Use a test deployment when the current queue matters.
+
+## Target webhook
+
+A PUT to `/api/admin/target` triggers delivery only when the new target exceeds both the old target and the article count. With an empty `GROKBOT_WEBHOOK_URL` the server logs and records a skip with a null HTTP status. Otherwise it posts the following fields as compact UTF-8 JSON to that URL in a background task. This example is formatted for reading. Field order does not affect parsing.
+
+```json
+{
+  "event": "target_raised",
+  "delivery_id": "9f78d7f8-1cb4-44b9-8069-b92a51ce5452",
+  "sent_at": "2026-12-27T04:00:00+00:00",
+  "target_count": 50,
+  "previous_target": 42,
+  "current_count": 41,
+  "needed": 9,
+  "mcp_url": "https://reader.example/mcp",
+  "app": "medium-that-isnt-slop"
+}
+```
+
+The delivery ID is a UUIDv4. Time is ISO 8601 UTC. `needed` equals target minus current count. The MCP URL uses `PUBLIC_BASE_URL` without a trailing slash followed by `/mcp`.
+
+```http
+Content-Type: application/json
+Authorization: Bearer <SHARED_SECRET>
+X-MTIS-Timestamp: <unix seconds>
+X-MTIS-Signature: sha256=<lowercase hex digest>
+X-MTIS-Event: target_raised
+X-MTIS-Delivery: <delivery_id>
+```
+
+Compute HMAC-SHA256 with the UTF-8 bytes of the shared secret. The signed message is the ASCII timestamp, one literal period and the exact received body bytes. Verify before decoding or reserializing. Compare the bearer and the complete signature in constant time. Reject timestamps more than 300 seconds in either direction. Deduplicate by delivery ID. Each request has a 10-second timeout. On transport errors or non-2xx responses, the sender retries after 1, 2 and 4 seconds, refreshing the timestamp and signature while preserving the payload and delivery ID. The database records each attempt without headers.
+
+## Local listener
+
+In `backend/`, run the listener in one terminal and the second service in another. Leave the normal development instance unchanged.
+
+```sh
+uv run python -m scripts.webhook_listener
+```
+
+```sh
+DATABASE_URL=postgresql:///mtis \
+SHARED_SECRET_FILE="$HOME/.config/medium-that-isnt-slop/shared-secret" \
+GROKBOT_WEBHOOK_URL=http://127.0.0.1:8790/raise \
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8789 --no-access-log
+```
+
+Use the authorized REST client to raise the target on port 8789 above both counts. The listener prints `verified bearer and HMAC` with the payload and returns 204. Invalid input gets 401 and only the word `invalid`. Stop those two test processes when finished.
