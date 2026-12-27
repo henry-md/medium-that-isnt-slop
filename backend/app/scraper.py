@@ -106,6 +106,18 @@ def absolute(base, value):
         return None
 
 
+CREDIT = re.compile(
+    r"^(?:(?:photo|image|illustration|graphic|video)s?(?: by)?:? .{2,80}"
+    r"|[^.!?]{2,80}?(?:/| for | via )(?:Quanta Magazine|Getty Images|Shutterstock|Unsplash|AP Photo|Reuters))$",
+    re.I,
+)
+
+
+def is_credit(label):
+    """Short image-credit lines such as "Kristina Armitage/Quanta Magazine"."""
+    return 0 < len(label.split()) <= 12 and bool(CREDIT.match(label))
+
+
 def clean(markup, base, metadata=None):
     doc = html.fragment_fromstring(
         nh3.clean(
@@ -125,12 +137,22 @@ def clean(markup, base, metadata=None):
             el.drop_tree()
         else:
             el.drop_tag()
+    blocks = 0
+    for node in list(doc):
+        label = " ".join(node.text_content().split())
+        if not label:
+            continue
+        if blocks < 6 and node.tag in ("p", "figcaption", "div", "span") and is_credit(label):
+            node.drop_tree()
+            continue
+        blocks += 1
     if metadata:
         for i, node in enumerate(list(doc)):
             label = " ".join(node.text_content().split())
             if i < 6 and (
                 label == metadata["title"]
                 or label == "Listen to this essay"
+                or (label == "Introduction" and "quantamagazine.org" in (metadata.get("base") or ""))
                 or re.match(r"^\d+ minute listen$|^This post is also available", label)
                 or (node.tag == "img" and i < 3 and metadata.get("image_url"))
             ):
