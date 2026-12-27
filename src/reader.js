@@ -159,7 +159,8 @@ function render(item) {
       <div class="source"><span>${esc(item.source_domain)}</span> · ${item.reading_minutes} min read</div>
       <h1>${esc(item.title)}</h1>
       <div class="byline">${byline}</div>
-      <div class="chips">${item.tags.map((tag) => `<span>${esc(tag.replaceAll('-', ' '))}</span>`).join('')}</div>
+      <div class="chips">${(item.tag_names?.length ? item.tag_names : item.tags.map((tag) => tag.replaceAll('-', ' ')))
+        .map((tag) => `<span>${esc(tag)}</span>`).join('')}</div>
       <div class="reason">${esc(reason)}</div>
       <div class="copy"></div>
       <a class="original" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">Read at ${esc(item.source_domain)} ↗</a>

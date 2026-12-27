@@ -18,7 +18,8 @@ def test_live_mcp(client, base, fixture_url):
                 content_text="sky stars galaxies " * 80,
                 title="Sky stars galaxies",
             )
-            assert a["created"] and a["tags"]
+            # Absolute similarity floor leaves weak/zero matches untagged (fake embedder).
+            assert a["created"] and a["tags"] == []
             aid = a["article_id"]
             assert not (await call("add_article", url="https://example.org/story"))["created"]
             b = await call("add_article", url=fixture_url)
@@ -27,11 +28,14 @@ def test_live_mcp(client, base, fixture_url):
             tag = await call("create_tag", slug="space", name="Sky", description="stars galaxies")
             assert tag["backfill"] == {"queued": 1, "auto_attached": 1}
             review = await call("list_untagged_or_backfill_queue")
-            assert review["needs_review"] and not review["untagged"]
+            assert any(item["article_id"] == aid for item in review["needs_review"])
+            assert review["backfill"]
             await call(
                 "resolve_backfill_item", queue_id=review["backfill"][0]["queue_id"], accept=True
             )
-            assert (await call("get_article", article_id=aid))["tags"] == ["science", "space"]
+            article = await call("get_article", article_id=aid)
+            assert article["tags"] == ["science", "space"]
+            assert "Sky" in article["tag_names"] and "Science" in article["tag_names"]
             await call(
                 "set_user_liked_tags",
                 user_id=1,
