@@ -1,7 +1,8 @@
 import re
-from .db import db, one, all_rows
+
+from .db import all_rows, db, one
 from .embeddings import embed
-from .scraper import prepare, canonical
+from .scraper import canonical, prepare
 
 CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a.reading_minutes,a.word_count,a.tag_status"
 TAGS = """ARRAY(SELECT t.slug FROM article_tags x JOIN tags t ON x.tag_id=t.id

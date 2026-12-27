@@ -1,0 +1,72 @@
+import logging
+from contextlib import asynccontextmanager
+
+import anyio
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from psycopg.errors import ForeignKeyViolation
+from starlette.datastructures import Headers
+
+from .api import router
+from .auth import trusted
+from .config import secret
+from .db import database, db
+from .tools import mcp
+
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+mcp_app = mcp.streamable_http_app()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    secret()
+    context = database()
+    await anyio.to_thread.run_sync(context.__enter__)
+    try:
+        async with mcp.session_manager.run():
+            yield
+    finally:
+        await anyio.to_thread.run_sync(context.__exit__, None, None, None)
+
+
+app = FastAPI(lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["capacitor://localhost", "ionic://localhost", "http://localhost"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.include_router(router)
+
+
+@app.get("/healthz")
+def health():
+    with db() as c:
+        c.execute("SELECT 1")
+    return {"ok": True}
+
+
+@app.exception_handler(ValueError)
+async def invalid(request, exc):
+    return JSONResponse({"detail": str(exc)}, 422)
+
+
+@app.exception_handler(ForeignKeyViolation)
+@app.exception_handler(LookupError)
+async def missing(request, exc):
+    return JSONResponse({"detail": "Record not found"}, 404)
+
+
+async def protected(scope, receive, send):
+    if not trusted(Headers(scope=scope).get("authorization")):
+        response = JSONResponse(
+            {"detail": "Unauthorized"}, 401, headers={"WWW-Authenticate": "Bearer"}
+        )
+        return await response(scope, receive, send)
+    await mcp_app(scope, receive, send)
+
+
+app.mount("/", protected)
