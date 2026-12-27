@@ -94,6 +94,12 @@ def absolute(base, value):
         return None
     try:
         dest = urljoin(base, value.strip())
+        if dest.startswith("https://d2r55xnwy6nx47.cloudfront.net/uploads/"):
+            dest = dest.replace(
+                "https://d2r55xnwy6nx47.cloudfront.net/uploads/",
+                "https://www.quantamagazine.org/wp-content/uploads/",
+                1,
+            )
         canonical(dest)
         return dest
     except ValueError:
