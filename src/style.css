@@ -425,8 +425,12 @@ a {
   text-underline-offset: 3px;
 }
 .original {
-  display: inline-block;
-  margin-top: 2em;
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 12px 23px;
+  font-size: 14px;
+  line-height: 1.45;
 }
 .marking .copy,
 mark {

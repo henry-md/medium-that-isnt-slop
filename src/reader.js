@@ -225,6 +225,8 @@ function render(item) {
   const byline = item.author ? esc(item.author.replaceAll('; ', ' & ')) : esc(item.source_domain)
   const reason = item.reason || 'From the library'
   article.innerHTML = `
+    <a class="original" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${item.paywalled ?
+      'Member-only on Medium · Read the full story ↗' : 'Read at ' + esc(item.source_domain) + ' ↗'}</a>
     <div class="hero">${item.image_url ? `<img alt="" draggable="false" src="${esc(item.image_url)}">` : ''}
       <div class="cover"><i></i><i></i><i></i><span>${esc(item.source_domain)}</span></div></div>
     <div class="paper">
@@ -234,8 +236,6 @@ function render(item) {
       <div class="chips">${(item.tag_names?.length ? item.tag_names : item.tags.map((tag) => tag.replaceAll('-', ' ')))
         .map((tag) => `<span>${esc(tag)}</span>`).join('')}</div>
       <div class="reason">${esc(reason)}</div>
-      <a class="original" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${item.paywalled ?
-        'Member-only on Medium · Read the full story ↗' : 'Read at ' + esc(item.source_domain) + ' ↗'}</a>
       <div class="copy"></div>
     </div>`
   const img = $('.hero img')
