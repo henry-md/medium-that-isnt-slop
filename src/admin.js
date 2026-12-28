@@ -53,7 +53,10 @@ export async function addControls(isAdmin) {
           document.dispatchEvent(new CustomEvent('collectionchange', { detail: { added: true } }))
         }
         importer.reset()
-        if (stats) update(await api('/admin/stats'))
+        if (stats) await run(async () => update(await api('/admin/stats')))
+      } catch (error) {
+        output.textContent = error.message || 'Couldn’t add the article.'
+        throw error
       } finally {
         button.disabled = false
       }
