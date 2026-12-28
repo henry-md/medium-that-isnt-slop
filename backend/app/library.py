@@ -115,6 +115,14 @@ def rescrape(article_id, *, preview_only=False):
         )
     a = prepare(row["url"])
     a.setdefault("paywalled", False)
+    if a.get("preview_unavailable") and row["content_text"]:
+        return {
+            "article_id": article_id,
+            "changed": False,
+            "reembedded": False,
+            "paywalled": row["paywalled"],
+            "preview_unavailable": True,
+        }
     if preview_only and not a["paywalled"]:
         return {"article_id": article_id, "paywalled": False, "changed": False}
     text_changed = a["content_text"] != row["content_text"]
