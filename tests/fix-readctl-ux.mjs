@@ -22,11 +22,13 @@ try {
       case '/api/auth/register': return route.fulfill({ json: { device_token: 'mock' } })
       case '/api/me': return route.fulfill({ json: { is_admin: true } })
       case '/api/collection': return route.fulfill({ json: { article_count: 0 } })
+      case '/api/tags': return route.fulfill({ json: [] })
       case '/api/next': return route.fulfill({ json: null })
       case '/api/admin/stats':
         if (++statsRequests === 2) return route.fulfill({ status: 503, json: { detail: 'Stats unavailable' } })
         return route.fulfill({ json: { article_count: statsRequests === 1 ? 0 : 1, target_count: 0 } })
       case '/api/articles':
+        if (request.method() === 'GET') return route.fulfill({ json: { items: [], next_cursor: null } })
         submitted.push(request.postDataJSON())
         if (submitted.length === 1) return route.fulfill(await pending.promise)
         if (submitted.length === 2) return route.abort()

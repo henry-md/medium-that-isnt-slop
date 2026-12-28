@@ -2,15 +2,20 @@ import { account, api, server, session } from './config.js'
 import { addControls, refreshAddStats } from './admin.js'
 import { browseLibrary } from './library-list.js'
 import { showChat } from './chat.js'
-import { startReader, openStory, syncReader } from './reader.js'
+import { startReader, openStory, setReaderTag, syncReader } from './reader.js'
 import { $, escapeText as esc, icon, loading, rows, run, toast } from './ui.js'
+
+const preferredMode = () => localStorage.readViewModeV2 === 'swipe' ? 'swipe' : 'list'
+const tagBar = $('#read-tags')
+let tags = [], tag = '', showAllTags = false, tagRequest = 0
+let collectionCount, countRequest = 0
 
 const welcome = $('#welcome'),
   nav = $('nav')
 let user,
   active = 'welcome',
   earlyArticle,
-  mode = 'swipe',
+  mode = preferredMode(),
   expanded = false,
   searchScope = 'read'
 
@@ -22,6 +27,8 @@ function showTab(tab) {
   $('#search').setAttribute('aria-label', tab === 'find' ? 'Close search' : 'Search')
   $('#search').innerHTML = icon(tab === 'find' ? 'back' : 'search')
   $('#read-controls').hidden = tab !== 'read'
+  if (tab === 'read') renderTags()
+  else tagBar.hidden = true
   $('#add-controls').hidden = tab !== 'read' || !expanded
   showChat(tab === 'chat')
   for (const button of nav.children)
@@ -31,16 +38,25 @@ function showTab(tab) {
 function navigate(tab, id) {
   $('#error').hidden = true
   if (active === 'profile' && $('#profile output')) $('#profile output').textContent = ''
-  const returningToRead = active !== 'read' || $('#read').hidden
-  if (id) mode = 'swipe'
+  const enteringRead = active !== 'read'
+  const wasReading = !enteringRead && mode === 'swipe'
+  if (tab === 'read') {
+    if (id && enteringRead) selectTag('')
+    mode = id ? 'swipe' : preferredMode()
+  }
   showTab(tab)
   if (!['read', 'chat'].includes(tab)) $('#' + tab).scrollTop = 0
   if (tab === 'read') {
-    $('#read-mode').textContent = mode === 'swipe' ? 'Title list' : 'Swipe view'
-    $('#read-mode').setAttribute('aria-pressed', String(mode === 'list'))
-    run(refreshCount)
-    if (mode === 'list') return run(browseLibrary)
-    return run(id ? () => openStory(id) : () => startReader(earlyArticle, returningToRead))
+    for (const button of $('#read-mode').children)
+      button.setAttribute('aria-pressed', button.dataset.mode === mode)
+    if (enteringRead) {
+      run(refreshCount)
+      run(refreshTags)
+    }
+    if (mode === 'list') return run(() => browseLibrary(tag, wasReading))
+    const saved = earlyArticle
+    earlyArticle = null
+    return run(id ? () => openStory(id) : () => startReader(saved, !wasReading))
   }
   if (tab !== 'chat') run({ profile, recent, find }[tab])
 }
@@ -60,19 +76,77 @@ $('#search').onclick = () => {
   navigate('find')
 }
 
-function showCount(count) {
+function renderCount() {
+  const count = tags.find(t => t.slug === tag)?.article_count ?? collectionCount
+  if (count === undefined) return
   $('#article-count').textContent = count + (count === 1 ? ' article' : ' articles')
 }
-async function refreshCount() {
-  showCount((await api('/collection')).article_count)
+async function refreshCount(total) {
+  const request = ++countRequest
+  const count = total ?? (await api('/collection')).article_count
+  if (request !== countRequest) return
+  collectionCount = count
+  renderCount()
 }
+function renderTags() {
+  renderCount()
+  tagBar.hidden = active !== 'read' || !tags.length
+  const swipe = mode === 'swipe'
+  tagBar.classList.toggle('swipe', swipe)
+  const visible = swipe || showAllTags ? tags : tags.slice(0, 10)
+  // Keep a lower-ranked selection tappable after collapsing the bar.
+  const selected = tags.find(t => t.slug === tag)
+  if (selected && !visible.includes(selected)) visible[9] = selected
+  tagBar.innerHTML = visible.map(({ slug, name, article_count }) =>
+    `<button data-tag="${esc(slug)}" aria-pressed="${slug === tag}">${esc(name)}<span>${article_count}</span></button>`
+  ).join('') + (!swipe && tags.length > 10 ?
+    `<button class="more-tags" aria-expanded="${showAllTags}">${showAllTags ? 'See less' : 'See more'}</button>` : '')
+  if (swipe && tag && !tagBar.hidden)
+    $('[aria-pressed="true"]', tagBar)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+async function refreshTags() {
+  const request = ++tagRequest
+  const result = await api('/tags')
+  if (request !== tagRequest) return
+  tags = result.sort((a, b) => b.article_count - a.article_count || a.name.localeCompare(b.name))
+  if (tag && !tags.some(t => t.slug === tag)) return filterRead('')
+  renderTags()
+}
+function selectTag(slug) {
+  tag = slug
+  setReaderTag(tag)
+  renderTags()
+}
+function filterRead(slug) {
+  selectTag(slug)
+  if (active !== 'read') return
+  if (mode === 'list') run(() => browseLibrary(tag))
+  else run(() => startReader())
+}
+tagBar.onclick = (event) => {
+  const button = event.target.closest('button')
+  if (!button) return
+  if (button.classList.contains('more-tags')) {
+    showAllTags = !showAllTags
+    renderTags()
+    tagBar.scrollTop = 0
+    return
+  }
+  filterRead(tag === button.dataset.tag ? '' : button.dataset.tag)
+}
+
 function readingControls() {
   $('#read-controls').innerHTML = `<span id="article-count" role="status"></span>
-    <button id="read-mode" aria-pressed="false">Title list</button>
+    <div id="read-mode" role="group" aria-label="Read view">
+      <button data-mode="list" aria-label="Title list">${icon('list')}</button>
+      <button data-mode="swipe" aria-label="Swipe view">${icon('cards')}</button>
+    </div>
     <button id="add-toggle" aria-label="Add article controls" aria-controls="add-controls" aria-expanded="false">+</button>`
-  $('#read-mode').onclick = () => {
-    mode = mode === 'swipe' ? 'list' : 'swipe'
-    navigate('read')
+  $('#read-mode').onclick = (event) => {
+    const button = event.target.closest('button')
+    if (!button) return
+    localStorage.readViewModeV2 = button.dataset.mode
+    if (button.dataset.mode !== mode) navigate('read')
   }
   $('#add-toggle').onclick = () => {
     expanded = !expanded
@@ -83,9 +157,8 @@ function readingControls() {
   }
 }
 document.addEventListener('collectionchange', (event) => {
-  if (event.detail.count !== undefined)
-    showCount(event.detail.count)
-  else run(refreshCount)
+  run(refreshTags)
+  run(() => refreshCount(event.detail.count))
   if (event.detail.added && active === 'read' && mode === 'swipe') run(() => startReader())
   if (!event.detail.added && expanded) run(refreshAddStats)
 })
@@ -129,7 +202,7 @@ async function boot(code) {
       session.token = result.device_token
     }
     // Overlap profile fetch with the saved article so cold start reaches first paint sooner.
-    const saved = localStorage.getItem(account + 'current')
+    const saved = mode === 'swipe' && localStorage.getItem(account + 'current')
     const pending = saved ? api('/articles/' + saved).catch((e) => e) : null
     user = await api('/me')
     if (pending) {

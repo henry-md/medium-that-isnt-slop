@@ -12,6 +12,7 @@ const panel = $('#read'),
   article = $('article'),
   bar = $('#tools'),
   floating = $('#selection')
+let tag = '', revision = 0
 let current,
   pen = false,
   prefetch,
@@ -224,6 +225,8 @@ function renderMarks() {
 function render(item) {
   const byline = item.author ? esc(item.author.replaceAll('; ', ' & ')) : esc(item.source_domain)
   const reason = item.reason || 'From the library'
+  const chips = item.tags.map((slug, i) => slug === tag ? '' :
+    `<span>${esc(item.tag_names?.[i] || slug.replaceAll('-', ' '))}</span>`).join('')
   article.innerHTML = `
     <a class="original" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${item.paywalled ?
       'Member-only on Medium · Read the full story ↗' : 'Read at ' + esc(item.source_domain) + ' ↗'}</a>
@@ -233,8 +236,7 @@ function render(item) {
       <div class="source"><span>${esc(item.source_domain)}</span> · ${item.reading_minutes} min read</div>
       <h1>${esc(item.title)}</h1>
       <div class="byline">${byline}</div>
-      <div class="chips">${(item.tag_names?.length ? item.tag_names : item.tags.map((tag) => tag.replaceAll('-', ' ')))
-        .map((tag) => `<span>${esc(tag)}</span>`).join('')}</div>
+      <div class="chips">${chips}</div>
       <div class="reason">${esc(reason)}</div>
       <div class="copy"></div>
     </div>`
@@ -254,6 +256,7 @@ document.addEventListener('visibilitychange', () => {
 })
 async function requestNext(after) {
   const query = new URLSearchParams({ peek: 'true' })
+  if (tag) query.set('tag', tag)
   if (after) query.set('after_article_id', after)
   for (const { item } of stack.slice(-15)) query.append('skip_id', item.id)
   let a = await api('/next?' + query)
@@ -279,8 +282,9 @@ async function show(item, scroll = 0) {
     current = null
     localStorage.removeItem(key)
     actions()
-    article.innerHTML =
-      '<div class="empty">You’ve read the whole library. Revisit a story in Recent.</div>'
+    article.innerHTML = tag
+      ? '<div class="empty">No unread articles with this tag. Tap the tag to clear it.</div>'
+      : '<div class="empty">You’ve read the whole library. Revisit a story in Recent.</div>'
     return
   }
   current = item
@@ -294,7 +298,24 @@ async function show(item, scroll = 0) {
   prime()
   updateViewClock()
 }
+// A queued pick, a back swipe or a delayed response must never cross filters.
+export function setReaderTag(slug) {
+  if (tag === slug) return
+  tag = slug
+  revision++
+  prefetch = null
+  stack.length = 0
+  current = null
+  clock = null
+  clearTimeout(viewTimer)
+  clearTimeout(scrollTimer)
+  floating.hidden = true
+  actions()
+  article.replaceChildren()
+}
+
 export async function startReader(prefetched, refresh = false) {
+  const request = ++revision
   if (current) {
     if (!refresh) return
     const item = current
@@ -303,25 +324,26 @@ export async function startReader(prefetched, refresh = false) {
       return
     } catch (error) {
       if (error.status !== 404) throw error
-      if (current !== item) return
+      if (request !== revision || current !== item) return
       prefetch = null
       await show(null)
     }
   }
   article.innerHTML = loading
-  const saved = localStorage.getItem(key)
-  if (!saved) return show(await requestNext())
-  try {
-    const item =
-      prefetched && prefetched.id === Number(saved)
-        ? prefetched
-        : await api(path(saved))
-    item.reason = localStorage.getItem(key + '-reason')
-    await show(item, Number(localStorage.getItem(key + '-scroll')))
-  } catch (e) {
-    if (e.status !== 404) throw e
-    await show(await requestNext())
+  const saved = !tag && localStorage.getItem(key)
+  if (saved) {
+    try {
+      const item = prefetched?.id === Number(saved) ? prefetched : await api(path(saved))
+      if (request !== revision) return
+      item.reason = localStorage.getItem(key + '-reason')
+      return show(item, Number(localStorage.getItem(key + '-scroll')))
+    } catch (e) {
+      if (request !== revision) return
+      if (e.status !== 404) throw e
+    }
   }
+  const item = await requestNext()
+  if (request === revision) await show(item)
 }
 
 export function syncReader() {
@@ -331,7 +353,9 @@ export function syncReader() {
   updateViewClock()
 }
 export async function openStory(id) {
+  const request = ++revision
   const item = await api(path(id))
+  if (request !== revision) return
   if (current && current.id !== id) stack.push({ item: current, scroll: panel.scrollTop })
   prefetch = null
   await show(item)
@@ -355,6 +379,7 @@ async function advance(back = false) {
     toast('This is your first article.')
     return
   }
+  const request = ++revision
   changing = true
   updateViewClock()
   const duration = reduced() ? 0 : 170
@@ -366,8 +391,11 @@ async function advance(back = false) {
       while (!next && stack.length) {
         const entry = stack.pop()
         try {
-          next = { ...entry, item: { ...await api(path(entry.item.id)), reason: entry.item.reason } }
+          const item = await api(path(entry.item.id))
+          if (request !== revision) return
+          if (!tag || item.tags.includes(tag)) next = { ...entry, item: { ...item, reason: entry.item.reason } }
         } catch (error) {
+          if (request !== revision) return
           if (error.status !== 404) {
             stack.push(entry)
             throw error
@@ -382,16 +410,17 @@ async function advance(back = false) {
       const exit = slide(from, `translateX(${direction * 100}%)`, duration, 'ease-in')
       const first = await pending.catch(() => null)
       let item = null
-      if (isGrokPick(first)) {
+      if (request === revision && isGrokPick(first)) {
         const active = await api(path(first.id)).catch(() => null)
-        if (active) item = { ...active, reason: first.reason }
+        if (active && (!tag || active.tags.includes(tag))) item = { ...active, reason: first.reason }
       }
-      if (!item) {
+      if (request === revision && !item) {
         // Refresh the selection to pick up new recommendations and collection changes.
         const fresh = await requestNext(current.id).catch(() => undefined)
-        item = resolveForwardPick(current.id, fresh, fresh === undefined ? first : null)
+        if (request === revision) item = resolveForwardPick(current.id, fresh, fresh === undefined ? first : null)
       }
       await exit
+      if (request !== revision) return
       if (!item) {
         prefetch = null
         toast('You’re all caught up.')
@@ -409,6 +438,7 @@ async function advance(back = false) {
     }
     if (back) {
       await slide(from, `translateX(${direction * 100}%)`, duration, 'ease-in')
+      if (request !== revision) return
       // History restore needs a fresh /next for this article, not the abandoned forward pick.
       prefetch = null
     }

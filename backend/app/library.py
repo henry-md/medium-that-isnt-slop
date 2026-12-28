@@ -1,9 +1,12 @@
 import re
+from html import unescape
+
+import nh3
 
 from .collections import TASTE, attach, lock_user, primary_user
 from .db import all_rows, db, one
 from .embeddings import embed
-from .scraper import identity_urls, prepare
+from .scraper import identity_urls, is_credit, is_end_matter, prepare
 
 CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a.reading_minutes,a.word_count,a.tag_status,a.paywalled"
 TAGS = """ARRAY(SELECT t.slug FROM article_tags x JOIN tags t ON x.tag_id=t.id
@@ -407,24 +410,80 @@ def list_tags(uid=None):
         )
 
 
-def list_articles(cursor=None, limit=50, uid=None, *, include_tags=False):
+TAG_FILTER = """(%(tag)s::text IS NULL OR EXISTS (
+    SELECT 1 FROM article_tags x JOIN tags t ON t.id=x.tag_id
+    WHERE x.article_id=a.id AND t.slug=%(tag)s))"""
+
+FRONT_MATTER = re.compile(
+    r"skip to (?:main )?content|open in app|sign (?:up|in)|subscribe|follow|listen"
+    r"|listen to this essay|member-only story|\d+ min(?:ute)?s? (?:read|listen)|read more",
+    re.I,
+)
+
+
+def article_snippet(excerpt, content, title="", author=""):
+    """Prefer the publisher's summary. Fall back when it contains only page furniture."""
+    # scraper.prepare flattens the opening paragraphs for generated excerpts. Keep
+    # their original line breaks so the title, byline and credits can be identified.
+    if excerpt and content:
+        flat = " ".join(content.split())
+        if flat == excerpt or (excerpt.endswith("…") and flat.startswith(excerpt[:-1])):
+            excerpt = None
+    for source in (excerpt, content):
+        if not source:
+            continue
+        text = re.sub(r"(?i)</?(?:p|div|br|li|h[1-6]|blockquote|figure)\b[^>]*>", "\n", source)
+        text = unescape(nh3.clean(text, tags=set()))
+        text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
+        text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+        lines = []
+        for line in text.splitlines():
+            line = re.sub(r"^\s*(?:#{1,6}|>|[-+*]|\d+\.)\s+", "", line)
+            line = re.sub(r"`+|~~|(?<!\w)[*_]+(?=\S)|(?<=\S)[*_]+(?!\w)", "", line)
+            line = " ".join(line.split())
+            if not line or line in (title, author) or FRONT_MATTER.fullmatch(line):
+                continue
+            if author and line.casefold() == f"by {author}".casefold():
+                continue
+            if not is_credit(line) and not is_end_matter(line):
+                lines.append(line)
+        preview = " ".join(lines)
+        if len(preview) > 220:
+            return (preview[:220].rpartition(" ")[0] or preview[:219]) + "…"
+        if preview:
+            return preview
+    return ""
+
+
+def list_articles(cursor=None, limit=50, uid=None, *, include_tags=False, tag=None, snippets=False):
     membership = (
-        ("JOIN user_articles ua ON ua.article_id=a.id AND ua.user_id=%s AND ua.removed_at IS NULL")
+        "JOIN user_articles ua ON ua.article_id=a.id AND ua.user_id=%(uid)s AND ua.removed_at IS NULL"
         if uid is not None
         else ""
     )
     cols = f"{CARD},{TAGS}" if include_tags else CARD
-    args = (cursor if cursor is not None else 2**63 - 1, check_limit(limit) + 1)
+    if snippets:
+        cols += ",left(a.excerpt,1024) summary,left(a.content_text,1536) intro"
+    args = {
+        "cursor": cursor if cursor is not None else 2**63 - 1,
+        "limit": check_limit(limit) + 1,
+        "uid": uid,
+        "tag": tag,
+    }
     with db() as c:
         rows = all_rows(
             c,
-            f"SELECT {cols} FROM articles a {membership} WHERE a.id<%s ORDER BY a.id DESC LIMIT %s",
-            (uid, *args) if uid is not None else args,
+            f"""SELECT {cols} FROM articles a {membership}
+                WHERE a.id<%(cursor)s AND {TAG_FILTER} ORDER BY a.id DESC LIMIT %(limit)s""",
+            args,
         )
-        return {
-            "items": rows[:limit],
-            "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
-        }
+    items = rows[:limit]
+    if snippets:
+        for row in items:
+            row["snippet"] = article_snippet(
+                row.pop("summary"), row.pop("intro"), row["title"], row["author"]
+            )
+    return {"items": items, "next_cursor": items[-1]["id"] if len(rows) > limit else None}
 
 
 def search(query, limit=10, exclude=None, *, uid=None, mode="semantic", scope="read", author=None):

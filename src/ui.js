@@ -6,6 +6,8 @@ export const escapeText = (value) =>
   )
 
 const paths = {
+  list: 'M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13',
+  cards: 'M8 6h12v15H8zM16 3H4v14m7-7h6m-6 4h4',
   Read: 'M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14',
   Recent: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l3 2',
   Profile: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21a8 7 0 0 1 16 0Z',

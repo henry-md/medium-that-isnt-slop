@@ -198,6 +198,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/me' && req.method === 'PATCH') return json(res, 200, { ok: true })
     if (p === '/me/liked-tags') return json(res, 200, [])
+    if (p === '/tags') return json(res, 200, [])
+    if (p === '/collection') return json(res, 200, { article_count: articles.length })
+    if (p === '/articles') return json(res, 200, { items: articles.map(card), next_cursor: null })
     if (p === '/next') return json(res, 200, nextAfter(url.searchParams.get('after_article_id')))
     if (p === '/recently-viewed') {
       const ids = [...views.keys()].reverse()

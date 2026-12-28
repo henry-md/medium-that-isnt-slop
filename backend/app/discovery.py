@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from .collections import TASTE, primary_user
 from .db import all_rows, db, one
-from .library import CARD, TAGS, check_limit, require, tag_ids
+from .library import CARD, TAG_FILTER, TAGS, check_limit, require, tag_ids
 from .webhooks import last_delivery
 
 
@@ -183,7 +183,7 @@ RANKING_CORE = f"""WITH {TASTE}, recent_sources AS (
     ORDER BY last_viewed_at DESC LIMIT 3
 )
 SELECT {{cols}}, CASE WHEN vector_norm(center)>0 THEN 'Similar to things you liked' ELSE 'From the library' END reason
-FROM articles a CROSS JOIN taste WHERE {ELIGIBLE} AND a.id<>%(after)s AND a.id<>ALL(%(omit)s)
+FROM articles a CROSS JOIN taste WHERE {ELIGIBLE} AND a.id<>%(after)s AND a.id<>ALL(%(omit)s) AND {TAG_FILTER}
 ORDER BY (CASE WHEN vector_norm(center)>0 THEN 1-(a.embedding <=> center) ELSE 0 END
     + 0.045 / (1+greatest(0,extract(epoch FROM (now()-coalesce(a.published_at,a.created_at))))/31536000)
     - CASE WHEN source_domain IN (SELECT * FROM recent_sources) THEN 0.035 ELSE 0 END
@@ -191,9 +191,15 @@ ORDER BY (CASE WHEN vector_norm(center)>0 THEN 1-(a.embedding <=> center) ELSE 0
 RANKING = RANKING_CORE.format(cols=CARD)
 
 
-def upcoming(uid, limit=1, after=None, consume=False, *, cards=True, skip=()):
+def upcoming(uid, limit=1, after=None, consume=False, *, cards=True, skip=(), tag=None):
     """Return upcoming picks. cards=False returns only id+reason (for /next before detail)."""
-    args = {"uid": uid, "limit": check_limit(limit), "after": after or 0, "omit": list(skip)}
+    args = {
+        "uid": uid,
+        "limit": check_limit(limit),
+        "after": after or 0,
+        "omit": list(skip),
+        "tag": tag,
+    }
     cols = CARD if cards else "a.id"
     ranking = RANKING if cards else RANKING_CORE.format(cols="a.id")
     with db() as c:
@@ -204,7 +210,7 @@ def upcoming(uid, limit=1, after=None, consume=False, *, cards=True, skip=()):
             c,
             f"""SELECT {cols},'Picked by Grok: '||q.reason reason,q.id queue_id
             FROM recommendations q JOIN articles a ON a.id=q.article_id
-            WHERE q.user_id=%(uid)s AND consumed_at IS NULL AND a.id<>%(after)s AND a.id<>ALL(%(omit)s) AND {ELIGIBLE}
+            WHERE q.user_id=%(uid)s AND consumed_at IS NULL AND a.id<>%(after)s AND a.id<>ALL(%(omit)s) AND {TAG_FILTER} AND {ELIGIBLE}
             ORDER BY q.position,q.id LIMIT %(limit)s""",
             args,
         )
