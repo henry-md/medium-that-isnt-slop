@@ -181,31 +181,43 @@ def accept_message(uid, body):
                 "UPDATE chat_messages SET superseded_at=now() WHERE id=%s", (body.retry_message_id,)
             )
             text = old["text"]
+        # Timestamp the insert after the thread lock, which concurrent sends may wait for.
         row = one(
             c,
-            """INSERT INTO chat_messages(id,chat_id,delivery_id,text,token_hash,token_expires_at,request_id)
-                  VALUES (%s,%s,%s,%s,%s,now()+interval '10 minutes',%s)
+            """INSERT INTO chat_messages(
+                       id,chat_id,delivery_id,text,token_hash,created_at,token_expires_at,request_id)
+                  VALUES (%s,%s,%s,%s,%s,statement_timestamp(),
+                          statement_timestamp()+interval '10 minutes',%s)
                   RETURNING id message_id,chat_id,created_at,delivery_id""",
             (uuid4(), thread, uuid4(), text, digest(token), body.request_id),
         )
         history = all_rows(
             c,
-            """SELECT text,reply,cards FROM chat_messages
-                      WHERE chat_id=%s AND id<>%s AND superseded_at IS NULL
-                      ORDER BY created_at DESC,id DESC LIMIT 10""",
-            (thread, row["message_id"]),
+            """SELECT id,text,reply,cards FROM chat_messages
+                      WHERE chat_id=%s AND created_at<%s AND superseded_at IS NULL
+                        AND replied_at IS NOT NULL AND reply IS NOT NULL
+                      ORDER BY created_at DESC,id DESC LIMIT 5""",
+            (thread, row["created_at"]),
         )
     turns = []
     for entry in reversed(history):
-        turns.append({"role": "user", "text": entry["text"], "article_ids": []})
-        if entry["reply"]:
-            turns.append(
+        message_id = str(entry["id"])
+        turns.extend(
+            (
                 {
+                    "message_id": message_id,
+                    "role": "user",
+                    "text": entry["text"],
+                    "article_ids": [],
+                },
+                {
+                    "message_id": message_id,
                     "role": "assistant",
                     "text": entry["reply"],
                     "article_ids": [a["id"] for a in entry["cards"] if a.get("id") is not None],
-                }
+                },
             )
+        )
     payload = {
         "event": "chat_message",
         "delivery_id": str(row["delivery_id"]),
@@ -214,7 +226,8 @@ def accept_message(uid, body):
         "message_id": str(row["message_id"]),
         "user_id": uid,
         "message": text,
-        "history": turns[-10:],
+        "history": turns,
+        "instructions": "Answer only 'message'. Use 'history' only as context.",
         "mcp_url": BASE + "/mcp",
         "mcp_token": token,
         "reply_url": BASE + "/api/chat/reply",
