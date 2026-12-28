@@ -67,6 +67,12 @@ CHALLENGE = re.compile(
 )
 
 
+class PublisherResponseError(ValueError):
+    def __init__(self, message, url):
+        super().__init__(message)
+        self.url = url
+
+
 def canonical(url):
     u = urlsplit(url.strip())
     if (
@@ -167,8 +173,10 @@ def download(url, *, timeout=12, byte_limit=LIMIT, allow_partial=False):
                     data.extend(chunk)
                 if r.status_code >= 400:
                     if CHALLENGE.search(data.decode("utf-8", "ignore")[:4000]):
-                        raise ValueError("Publisher blocked the fetch (bot challenge)")
-                    raise ValueError("Could not fetch article: HTTPStatusError")
+                        raise PublisherResponseError(
+                            "Publisher blocked the fetch (bot challenge)", url
+                        )
+                    raise PublisherResponseError("Could not fetch article: HTTPStatusError", url)
                 return bytes(data), url
         except httpx.HTTPError as exc:
             raise ValueError("Could not fetch article: " + type(exc).__name__) from None
@@ -252,6 +260,43 @@ def author_from_html(tree):
     return "; ".join(byline) if byline else None
 
 
+def _drop_medium_footer(doc):
+    for node in doc.iter("p"):
+        if not medium.FOOTER.fullmatch(" ".join(node.text_content().split())):
+            continue
+        previous = node.getprevious()
+        if previous is not None and previous.tag == "hr":
+            previous.drop_tree()
+        node.drop_tree()
+    for node in doc.xpath(".//img[@src]"):
+        src = urlsplit(node.get("src"))
+        if (not src.netloc or medium.is_medium(src.hostname or "")) and src.path == "/_/stat":
+            node.drop_tree()
+
+
+def _drop_graham_related(doc):
+    for node in reversed(doc):
+        if (node.tail or "").strip():
+            return
+        label = node.text_content().strip()
+        if not label and not node.xpath("self::img|.//img"):
+            continue
+        if label.casefold() == "related:" and node.tag in {"p", "h1", "h2", "h3", "h4", "strong"}:
+            node.drop_tree()
+        elif node.tag == "p" and len(node) >= 2:
+            br, heading = node[-2:]
+            if (
+                br.tag == "br"
+                and not (br.tail or "").strip()
+                and heading.tag == "strong"
+                and heading.text_content().strip().casefold() == "related:"
+                and not (heading.tail or "").strip()
+            ):
+                heading.drop_tree()
+                br.drop_tree()
+        return
+
+
 def clean(markup, base, metadata=None):
     doc = html.fragment_fromstring(
         nh3.clean(
@@ -271,6 +316,11 @@ def clean(markup, base, metadata=None):
             el.drop_tree()
         else:
             el.drop_tag()
+    host = urlsplit(base).hostname or ""
+    if medium.is_medium(host) or (metadata and metadata.get("medium")):
+        _drop_medium_footer(doc)
+    if host.removeprefix("www.") == "paulgraham.com":
+        _drop_graham_related(doc)
     blocks = 0
     for node in list(doc):
         label = " ".join(node.text_content().split())
@@ -309,61 +359,61 @@ def clean(markup, base, metadata=None):
     return markup, plain
 
 
+def _medium_feed_item(*urls):
+    post_id = medium.item_id(urls[0])
+    if not post_id:
+        return None
+    for feed in dict.fromkeys(feed for url in urls for feed in medium.feed_urls(url)):
+        try:
+            raw_feed, _ = download(feed)
+            for item in medium.feed_items(raw_feed):
+                if post_id in (medium.item_id(item.get(key, "")) for key in ("guid", "link")):
+                    return item
+        except (ValueError, etree.XMLSyntaxError):
+            continue
+    return None
+
+
+def _medium_fallback(url, base):
+    data = {
+        **medium.link_metadata(url),
+        "base": url,
+        "medium": True,
+        "paywalled": True,
+        "content_html": "",
+        "preview_unavailable": True,
+    }
+    data["author"] = data.get("author") or medium.link_metadata(base).get("author")
+    if item := _medium_feed_item(url, base):
+        markup = item.get("encoded", "").strip()
+        # Medium puts free articles in content:encoded. A locked item supplies a
+        # description, sometimes alongside a continuation prompt in encoded HTML.
+        locked = medium.feed_is_locked(markup)
+        data.update(
+            title=item.get("title") or data["title"],
+            author=item.get("creator") or data["author"],
+            content_html=medium.feed_preview(item.get("description", "")) if locked else markup,
+            paywalled=locked,
+            preview_unavailable=False,
+        )
+    return data
+
+
 def scrape(url):
+    base = url
     try:
         raw, base = download(url)
         if CHALLENGE.search(raw.decode("utf-8", "ignore")[:4000]):
             raise ValueError("Publisher blocked the fetch (bot challenge)")
-    except ValueError:
-        feed = medium.feed_url(url)
-        if not feed:
-            raise
-        match = medium.ARTICLE_ID.search(urlsplit(url).path)
-        try:
-            raw_feed, _ = download(feed)
-            item = next(
-                (
-                    i
-                    for i in medium.feed_items(raw_feed)
-                    if match and match.group(1) in (i.get("guid", "") + i.get("link", ""))
-                ),
-                None,
-            )
-        except (ValueError, etree.XMLSyntaxError):
-            item = None
-        if not item or not item.get("title"):
-            raise ValueError(
-                "Medium page blocked and article absent from the public RSS feed"
-            ) from None
-        # Medium publishes full HTML in content:encoded for free stories and a short
-        # description/continuation link for metered stories. Treat explicit locks as previews.
-        markup = item.get("encoded", "")
-        locked = (
-            bool(medium.LOCKED.search(markup))
-            or not markup
-            or bool(re.search(r"Continue reading on Medium|read the full story", markup, re.I))
-        )
-        if locked:
-            markup = (
-                "<p>"
-                + escape(
-                    html.fragment_fromstring(
-                        item.get("description") or "", create_parent="div"
-                    ).text_content()[:1000]
-                )
-                + "</p>"
-            )
-        return dict(
-            title=item["title"],
-            author=item.get("creator"),
-            content_html=markup,
-            base=url,
-            paywalled=locked,
-        )
+        tree = html.fromstring(raw)
+    except (ValueError, etree.ParserError) as exc:
+        base = exc.url if isinstance(exc, PublisherResponseError) else base
+        if medium.item_id(url) and any(
+            medium.is_medium(urlsplit(link).hostname or "") for link in (url, base)
+        ):
+            return _medium_fallback(url, base)
+        raise
 
-    if CHALLENGE.search(raw.decode("utf-8", "ignore")[:4000]):
-        raise ValueError("Publisher blocked the fetch (bot challenge)")
-    tree = html.fromstring(raw)
     host = urlsplit(base).hostname or ""
     medium_page = (
         medium.is_medium(host)
@@ -391,15 +441,30 @@ def scrape(url):
             include_images=True,
         )
     )
-    if not meta or not meta.title or not markup:
+    if locked and not markup:
+        item = _medium_feed_item(url, base) or {}
+        markup = medium.feed_preview(item.get("description", ""))
+    if (
+        medium_page
+        and medium.item_id(url)
+        and not locked
+        and (not meta or not meta.title or not markup)
+    ):
+        return _medium_fallback(url, base)
+    title = (meta.title if meta else None) or (
+        medium.link_metadata(url).get("title") if locked else None
+    )
+    if not title or (not locked and not markup):
         raise ValueError("Could not extract article and title")
-    if CHALLENGE.search(meta.title):
+    if CHALLENGE.search(title):
         raise ValueError("Publisher blocked the fetch (bot challenge)")
     images = tree.xpath(
         '//meta[@property="og:image" or @name="twitter:image" or @property="twitter:image"]/@content'
     )
     host = urlsplit(base).hostname.removeprefix("www.") if urlsplit(base).hostname else ""
-    author = meta.author or author_from_html(tree) or HOST_AUTHORS.get(host)
+    author = (meta.author if meta else None) or author_from_html(tree) or HOST_AUTHORS.get(host)
+    if locked and not author:
+        author = medium.link_metadata(base).get("author") or medium.link_metadata(url).get("author")
     if author and "quantamagazine.org" in base:
         author = re.sub(
             r" (January|February|March|April|May|June|July|August|September|October|November|December)(?: [0-9]{1,2})?$",
@@ -407,13 +472,14 @@ def scrape(url):
             author,
         )
     return dict(
-        title=meta.title,
+        title=title,
         author=author,
-        published_at=meta.date,
-        image_url=absolute(base, meta.image or next(iter(images), None)),
+        published_at=meta.date if meta else None,
+        image_url=absolute(base, (meta.image if meta else None) or next(iter(images), None)),
         content_html=markup,
         paywalled=locked,
-        site_name=meta.sitename,
+        site_name=meta.sitename if meta else None,
+        medium=medium_page,
         base=base,
     )
 
@@ -434,7 +500,7 @@ def prepare(url, **provided):
     if CHALLENGE.search(title):
         raise ValueError("Publisher blocked the fetch (bot challenge)")
     markup = data.get("content_html") or "".join(
-        f"<p>{escape(p)}</p>" for p in data["content_text"].splitlines() if p.strip()
+        f"<p>{escape(p)}</p>" for p in (data.get("content_text") or "").splitlines() if p.strip()
     )
     if len(markup.encode()) > LIMIT:
         raise ValueError("Article exceeds 5 MB")
@@ -449,17 +515,23 @@ def prepare(url, **provided):
         if not date.tzinfo:
             date = date.replace(tzinfo=timezone.utc)
     key = canonical(final)
-    return dict(
+    excerpt = " ".join(plain.split())
+    if len(excerpt) > 300:
+        excerpt = (excerpt[:300].rsplit(" ", 1)[0] if " " in excerpt[:300] else excerpt[:300]) + "…"
+    prepared = dict(
         url=key,
         source_domain=urlsplit(key).hostname,
         title=title,
         author=data.get("author"),
         published_at=date,
         image_url=absolute(final, data.get("image_url")),
-        excerpt=data.get("excerpt") or " ".join(plain.split())[:300].rsplit(" ", 1)[0] + "…",
+        excerpt=data.get("excerpt") or excerpt,
         content_html=body,
         content_text=plain,
         word_count=count,
         paywalled=bool(data.get("paywalled")),
         reading_minutes=max(1, math.ceil(count / 230)),
     )
+    if data.get("preview_unavailable"):
+        prepared["preview_unavailable"] = True
+    return prepared
