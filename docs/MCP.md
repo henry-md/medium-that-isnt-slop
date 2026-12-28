@@ -114,7 +114,11 @@ The sender POSTs UTF-8 JSON to `GROKBOT_CHAT_WEBHOOK_URL`.
       "message_id": "<uuid>",
       "user_id": 2,
       "message": "<user text>",
-      "history": [{"role": "user", "text": "<earlier text>", "article_ids": []}],
+      "history": [
+        {"message_id": "<earlier uuid>", "role": "user", "text": "<earlier message>", "article_ids": []},
+        {"message_id": "<earlier uuid>", "role": "assistant", "text": "<earlier reply>", "article_ids": [42]}
+      ],
+      "instructions": "Answer only 'message'. Use 'history' only as context.",
       "mcp_url": "https://reader.example/mcp",
       "mcp_token": "<expires in ten minutes>",
       "reply_url": "https://reader.example/api/chat/reply",
@@ -122,8 +126,12 @@ The sender POSTs UTF-8 JSON to `GROKBOT_CHAT_WEBHOOK_URL`.
       "app": "medium-that-isnt-slop"
     }
 
+Answer the top-level `message`. The `history` array contains up to five earlier turns in the same chat that already had a reply when the server built the payload. Each turn includes the user message followed by the assistant reply. Both entries carry that turn's `message_id`. Pending, superseded and later turns are excluded.
+
 Verify `X-MTIS-Signature: t=<unix seconds>,v1=<lowercase hex HMAC-SHA256(chat secret, "<t>.<raw body bytes>")>` with the dedicated chat signing secret and the original body bytes. `X-MTIS-Event` is `chat_message`. `X-MTIS-Delivery` matches the payload. Acknowledge with 2xx once accepted and dedupe on the delivery ID. The sender retries after 1, 2 and 4 seconds. Keep the body and bearer out of logs.
 
 1. Immediately POST `{"chat_id":"<chat_id>","message_id":"<message_id>","stage":"awake"}` to `status_url`.
-2. Use `Authorization: Bearer <mcp_token>` for that callback, MCP and every later callback. Before each major step, POST another status with `stage:"working"` and `text:"Looking through your likes…"`.
+2. Use `Authorization: Bearer <mcp_token>` from the same webhook for that callback, MCP and every later callback. Before each major step, POST another status with `stage:"working"` and `text:"Looking through your likes…"`.
 3. POST `{"chat_id":"<chat_id>","message_id":"<message_id>","reply":"<answer>","displayed_article_ids":[]}` to `reply_url`. The endpoint also accepts `text` in place of `reply`. Use the chat and message IDs from the webhook payload.
+
+`display_articles_in_chat` attaches cards to the message identified by the bearer. The status and reply endpoints reject IDs that do not match that bearer's chat and message.
