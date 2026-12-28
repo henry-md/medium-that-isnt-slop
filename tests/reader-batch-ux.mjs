@@ -45,6 +45,7 @@ try {
       case '/auth/register': json = { device_token: 'mock', user_id: 7 }; break
       case '/me': json = { is_admin: false }; break
       case '/collection': json = { article_count: articles.length }; break
+      case '/tags': json = []; break
       case '/next': json = articles.find((a) => a.id > Number(url.searchParams.get('after_article_id'))) || articles[0]; break
       case '/articles': json = { items: articles, next_cursor: null }; break
       case '/search': json = articles; break
@@ -69,7 +70,9 @@ try {
     }
     await route.fulfill({ json })
   })
+  await page.route('https://**', (route) => route.abort())
   await page.goto(origin)
+  await page.getByRole('button', { name: 'Swipe view' }).click()
   await page.getByRole('heading', { name: 'First story' }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Admin', exact: true }).count(), 0)
   const plus = page.getByRole('button', { name: 'Add article controls' })

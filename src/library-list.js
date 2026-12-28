@@ -1,68 +1,90 @@
 import { api } from './config.js'
-import { $, escapeText as esc, run } from './ui.js'
+import { $, escapeText as esc, loading, run } from './ui.js'
 import { removeStory } from './reader.js'
-import { visibleRange } from './window.js'
 
 const page = $('#library-list')
-const rowHeight = 54
-let removeRow
+let activeTag, loadMore
 
-export function browseLibrary() {
+function row(item) {
+  const snippet = item.snippet || item.excerpt || ''
+  const image = item.image_url?.trim()
+  const meta = [
+    item.author && `<strong>${esc(item.author.replaceAll('; ', ' & '))}</strong>`,
+    esc(item.source_domain),
+    item.reading_minutes && `${item.reading_minutes} min`,
+  ].filter(Boolean).join(' · ')
+  return `<div class="title-row">
+    <button data-id="${item.id}" aria-label="${esc(item.title)}">
+      <span class="summary-text">
+        <b>${esc(item.title)}</b>
+        ${snippet ? `<span class="snippet">${esc(snippet)}</span>` : ''}
+      </span>
+      ${image ? `<img alt="" loading="lazy" decoding="async" src="${esc(image)}">` : ''}
+      <span class="metadata">${meta}</span>
+    </button>
+    <button data-remove="${item.id}" aria-label="Remove ${esc(item.title)}">×</button>
+  </div>`
+}
+
+// Append a page at a time. Keeping existing nodes preserves image loads and scroll position.
+export function browseLibrary(tag, resume = false) {
+  if (resume && tag === activeTag && $('.title-row', page)) return
+  activeTag = tag
   const list = document.createElement('div')
   list.className = 'title-list'
+  list.innerHTML = loading
   page.replaceChildren(list)
   page.scrollTop = 0
-  let items = [], cursor = null, more = true, loading = false, scheduled = false
+  let cursor, busy = false
   const fetchPage = async () => {
-    if (loading || !more || !list.isConnected || page.hidden) return
-    loading = true
+    if (busy || cursor === null || !list.isConnected || page.hidden) return
+    busy = true
+    const params = new URLSearchParams({ limit: 100 })
+    if (cursor) params.set('cursor', cursor)
+    if (tag) params.set('tag', tag)
     try {
-      const data = await api('/articles?limit=100' + (cursor ? '&cursor=' + cursor : ''))
-      items.push(...data.items)
+      const data = await api('/articles?' + params)
+      if (!list.isConnected) return
+      if (!cursor) list.replaceChildren()
+      list.insertAdjacentHTML('beforeend', data.items.map(row).join(''))
       cursor = data.next_cursor
-      more = cursor !== null
     } finally {
-      loading = false
+      busy = false
     }
-    draw()
+    loadMore()
   }
-  function draw() {
-    scheduled = false
-    if (!list.isConnected || page.hidden) return
-    list.style.height = items.length ? items.length * rowHeight + 'px' : 'auto'
-    const [first, end] = visibleRange(page.scrollTop, page.clientHeight, items.length, rowHeight)
-    list.innerHTML = items.length ?
-      items.slice(first, end).map((item, i) => `<div class="title-row" style="top:${(first + i) * rowHeight}px">
-        <button data-id="${item.id}">${esc(item.title)}</button>
-        <button data-remove="${item.id}" aria-label="Remove ${esc(item.title)}">×</button></div>`).join('') :
-      '<p class="empty">No articles saved.</p>'
-    if (more && !loading && end + 25 >= items.length) run(fetchPage)
+  loadMore = () => {
+    if (busy || page.hidden) return
+    if (cursor === null) {
+      if (!list.children.length)
+        list.innerHTML = `<p class="empty">${tag ? 'No articles with this tag.' : 'No articles saved.'}</p>`
+    } else if (page.scrollHeight - page.scrollTop - page.clientHeight < 600) run(fetchPage)
   }
-  removeRow = (id) => {
-    items = items.filter((item) => item.id !== id)
-    draw()
-  }
-  list.onclick = (event) => {
-    const button = event.target.closest('button[data-remove]')
-    if (button) {
-      button.disabled = true
-      run(async () => {
-        try {
-          await removeStory(Number(button.dataset.remove))
-        } finally {
-          button.disabled = false
-        }
-      })
-    }
-  }
-  page.onscroll = () => {
-    if (!scheduled) requestAnimationFrame(draw)
-    scheduled = true
-  }
+  page.onscroll = loadMore
   return fetchPage()
 }
-document.addEventListener('collectionchange', (event) => {
-  if (page.hidden) return
-  if (event.detail.added) run(browseLibrary)
-  else removeRow?.(event.detail.id)
+
+page.addEventListener('error', (event) => {
+  if (event.target instanceof HTMLImageElement) event.target.remove()
+}, true)
+page.onclick = (event) => {
+  const button = event.target.closest('button[data-remove]')
+  if (!button) return
+  button.disabled = true
+  run(async () => {
+    try {
+      await removeStory(Number(button.dataset.remove))
+    } finally {
+      button.disabled = false
+    }
+  })
+}
+document.addEventListener('collectionchange', ({ detail }) => {
+  if (detail.added) {
+    if (page.hidden) page.replaceChildren()
+    else run(() => browseLibrary(activeTag))
+  } else {
+    $(`[data-remove="${detail.id}"]`, page)?.closest('.title-row').remove()
+    loadMore?.()
+  }
 })

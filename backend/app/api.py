@@ -94,10 +94,11 @@ def next_article(
     u: User,
     after_article_id: int | None = None,
     peek: bool = False,
+    tag: str | None = None,
     skip_id: list[int] = Query(default=[], max_length=20),
 ):
     rows = discovery.upcoming(
-        u["id"], after=after_article_id, consume=not peek, cards=False, skip=skip_id
+        u["id"], after=after_article_id, consume=not peek, cards=False, skip=skip_id, tag=tag
     )
     return (
         (library.detail(rows[0]["id"], True, u["id"]) | {"reason": rows[0]["reason"]})
@@ -224,7 +225,7 @@ def recent(u: User, limit: int = 10, offset: int = Query(0, ge=0)):
 
 @router.get("/tags")
 def tags(u: User):
-    return library.list_tags()
+    return library.list_tags(u["id"])
 
 
 @router.get("/search")
@@ -239,8 +240,8 @@ def find(
 
 
 @router.get("/articles")
-def collection(u: User, cursor: int | None = None, limit: int = 50):
-    return library.list_articles(cursor, limit, u["id"])
+def collection(u: User, cursor: int | None = None, limit: int = 50, tag: str | None = None):
+    return library.list_articles(cursor, limit, u["id"], tag=tag, snippets=True)
 
 
 @router.post("/articles")
