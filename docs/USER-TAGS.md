@@ -20,8 +20,8 @@ Every other master-only tool (set_article_tags, merge_tags, delete_articles, ...
 user's tag into them would change other users' libraries. Instead:
 
 - `tags.owner_user_id` (migration 007): NULL = shared tag, otherwise visible only to that user.
-  Slugs stay globally unique; a name taken by another user's private tag gets
-  "That tag name is unavailable, pick another" without revealing anything else.
+  Slugs stay globally unique. If another user's private tag already holds the slug, the new tag
+  gets a suffixed slug (sci-fi-2) with the same display name, and nothing about the other tag is revealed.
 - `user_article_tags(user_id, article_id, tag_id)` holds a user's own tag applications.
 - Read paths (/api/tags, list_tags, list/search/get article, `?tag=` filters) show shared tags
   plus the caller's own. Auto-tagging, backfill, merges and discovery signals use shared tags only.

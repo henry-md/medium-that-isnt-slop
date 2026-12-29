@@ -365,8 +365,11 @@ def create_personal_tag(uid, slug, name, description=None):
             existing = visible_tag(c, uid, dup)
         if existing:
             return {"tag": public_tag(existing), "created": False, "already_exists": True}
-        if one(c, "SELECT 1 FROM tags WHERE slug=%s", (slug,)):
-            raise ValueError("That tag name is unavailable, pick another")
+        # Slugs are globally unique; another user's private tag may hold this one. Pick a free
+        # suffixed slug without revealing anything about the other tag.
+        base, n = slug, 2
+        while one(c, "SELECT 1 FROM tags WHERE slug=%s", (slug,)):
+            slug, n = f"{base[: PERSONAL_TAG_MAX - 4]}-{n}", n + 1
         tag = one(
             c,
             """INSERT INTO tags(slug,name,description,embedding,owner_user_id)

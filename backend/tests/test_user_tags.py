@@ -117,12 +117,18 @@ def test_chat_user_can_create_and_apply_personal_tags(client, base):
     async def other_user():
         async with session(base, token(other_uid)) as call:
             assert "sci-fi" not in {t["slug"] for t in await call("list_tags")}
-            assert "unavailable" in (await call("create_tag", name="sci fi"))["error"]
             assert (
                 "Unknown tag"
                 in (await call("tag_article", article_id=theirs, tag="sci-fi"))["error"]
             )
             assert "No personal tag" in (await call("delete_my_tag", tag="sci-fi"))["error"]
+            own = await call("create_tag", name="sci fi")
+            assert own["created"] and own["tag"]["slug"] == "sci-fi-2"
+            assert own["tag"]["name"] == "sci fi"
+            assert (await call("tag_article", article_id=theirs, tag="Sci Fi"))["tags"] == [
+                "sci-fi-2"
+            ]
+            assert (await call("delete_my_tag", tag="sci fi"))["deleted"] == "sci-fi-2"
 
         async with session(base, token(1)) as call:
             removed = await call("untag_article", article_id=mine, tag="SCI FI")
