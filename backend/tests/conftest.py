@@ -45,6 +45,17 @@ def client(base):
         assert c.info.dbname == "mtis_test"
         c.execute("TRUNCATE users, articles, webhook_deliveries RESTART IDENTITY CASCADE")
         c.execute("DELETE FROM tags WHERE NOT(slug=ANY(%s))", (list(TAGS),))
+        # tags.owner_user_id references users, so TRUNCATE users CASCADE also empties tags: reseed.
+        from app.embeddings import embed
+
+        have = {r["slug"] for r in c.execute("SELECT slug FROM tags").fetchall()}
+        for slug, desc in TAGS.items():
+            if slug not in have:
+                name = "AI" if slug == "ai" else slug.replace("-", " ").title()
+                c.execute(
+                    "INSERT INTO tags(slug,name,description,embedding) VALUES (%s,%s,%s,%s)",
+                    (slug, name, desc, embed(f"{name}: {desc}")),
+                )
         c.execute("UPDATE settings SET value='0' WHERE key='target_count'")
     with httpx.Client(base_url=base, timeout=15) as cli:
         res = cli.post("/api/auth/register", json={})

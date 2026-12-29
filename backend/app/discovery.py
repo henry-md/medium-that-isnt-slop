@@ -25,7 +25,7 @@ def status(admin=False, uid=None, *, scoped=False):
             count(*) FILTER (WHERE tag_status='needs_review') needs_review_count,
             (SELECT count(*) FROM tag_backfill_queue JOIN active ON active.id=article_id
              WHERE status='pending') backfill_pending,
-            (SELECT count(*) FROM tags) tags_count FROM active""",
+            (SELECT count(*) FROM tags WHERE owner_user_id IS NULL OR owner_user_id=%(uid)s) tags_count FROM active""",
             {"uid": uid},
         )
         stats["needed"] = max(0, stats["target_count"] - stats["article_count"])
@@ -55,7 +55,7 @@ def liked_tags(c, uid):
 def set_liked(uid, tags):
     with db() as c:
         require(one(c, "SELECT id FROM users WHERE id=%s FOR UPDATE", (uid,)))
-        ids = tag_ids(c, [t.slug for t in tags])
+        ids = tag_ids(c, [t.slug for t in tags], uid)
         c.execute("DELETE FROM user_liked_tags WHERE user_id=%s", (uid,))
         for t in tags:
             c.execute(

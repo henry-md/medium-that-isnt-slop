@@ -40,6 +40,10 @@ SCOPED_TOOLS = {
     "remove_articles",
     "display_articles_in_chat",
     "discover_author_articles",
+    "create_tag",
+    "tag_article",
+    "untag_article",
+    "delete_my_tag",
 }
 
 
@@ -96,14 +100,43 @@ def get_user_signals(user_id: int | None = None, limit: int = 50) -> dict[str, A
 
 @tool
 def list_tags() -> list[dict]:
-    """List canonical tag slugs, names, descriptions and article counts."""
+    """List tag slugs, names, descriptions, article counts and whether each tag is personal."""
     return library.list_tags(selected_user() if chat.chat_scope.get() else None)
 
 
 @tool
-def create_tag(slug: str, name: str, description: str) -> dict[str, Any]:
-    """Add a unique lowercase slug, embed the tag and backfill relevant articles."""
+def create_tag(
+    name: str, slug: str | None = None, description: str | None = None
+) -> dict[str, Any]:
+    """Create a tag. In chat this makes a personal tag for the signed-in user only (other users
+    never see it); slug is derived from the name ("Sci Fi" -> sci-fi) and description is optional.
+    Idempotent: if a tag with the same name already exists it is returned with already_exists=true.
+    With the master bearer it adds a shared tag (slug and description required) and backfills."""
+    if grant := chat.chat_scope.get():
+        return library.create_tag(slug, name, description, owner=grant["user_id"])
+    if not slug or not description:
+        raise ValueError("Use a lowercase slug, name and description")
     return library.create_tag(slug, name, description)
+
+
+@tool
+def tag_article(article_id: int, tag: str, user_id: int | None = None) -> dict[str, Any]:
+    """Apply a tag (slug or name, e.g. "Sci Fi") to an article in this user's own library.
+    Personal to this user: it does not change the article for anyone else."""
+    return library.add_user_article_tag(library.require(selected_user(user_id)), article_id, tag)
+
+
+@tool
+def untag_article(article_id: int, tag: str, user_id: int | None = None) -> dict[str, Any]:
+    """Remove a tag this user added to an article in their own library. Shared tags set by the
+    library's tagger cannot be removed this way."""
+    return library.remove_user_article_tag(library.require(selected_user(user_id)), article_id, tag)
+
+
+@tool
+def delete_my_tag(tag: str, user_id: int | None = None) -> dict[str, Any]:
+    """Delete one of this user's personal tags (and its uses on their articles)."""
+    return library.delete_user_tag(library.require(selected_user(user_id)), tag)
 
 
 @tool
