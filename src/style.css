@@ -10,6 +10,7 @@
   --button: #155e4c;
   --highlight: #ffe584;
   --serif: Georgia, 'Times New Roman', serif;
+  --title-font: 'Fraunces', Georgia, serif;
   font:
     16px -apple-system,
     BlinkMacSystemFont,
@@ -69,7 +70,8 @@ header {
   padding: 0 12px 0 22px;
 }
 .brand {
-  font-size: 27px;
+  font: 600 27px/1 var(--title-font);
+  letter-spacing: -0.02em;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -305,13 +307,9 @@ h1 {
   letter-spacing: -1.05px;
   text-wrap: pretty;
 }
-.brand,
-.summary-text b,
 .paper > h1 {
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', Inter, system-ui, sans-serif;
-  font-weight: 700;
+  font: 600 33px/1.08 var(--title-font);
   letter-spacing: -0.02em;
-  line-height: 1.22;
 }
 .paper h1 {
   margin: 10px 0 13px;
@@ -346,7 +344,7 @@ h1 {
   font-size: 13px;
 }
 .copy {
-  font: 19px/1.62 var(--serif);
+  font: 19px/1.65 'Iowan Old Style', 'Palatino', Georgia, serif;
   -webkit-user-select: text;
   user-select: text;
   cursor: text;
@@ -855,7 +853,6 @@ dialog p {
     height: 59px;
   }
   .masthead:has(#read-controls:not([hidden])) .brand {
-    font-size: clamp(21px, 6.2vw, 25px);
     margin-bottom: 16px;
     white-space: nowrap;
   }
@@ -901,6 +898,7 @@ dialog p {
 .title-row [data-id]:has(img) { grid-template-columns: minmax(0, 1fr) 68px; }
 .title-row img {
   grid-area: 1 / 2;
+  align-self: start;
   width: 68px;
   height: 68px;
   object-fit: cover;
@@ -915,7 +913,8 @@ dialog p {
   overflow-wrap: anywhere;
 }
 .summary-text b {
-  font-size: 18px;
+  font: 600 19.5px/1.18 var(--title-font);
+  letter-spacing: -0.01em;
 }
 .snippet {
   margin-top: 4px;
