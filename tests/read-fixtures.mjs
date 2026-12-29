@@ -110,9 +110,9 @@ export function createFixture(tagCount = 14, size = stories.length) {
     }
     if (!pathname.startsWith('/api/')) {
       const file = pathname === '/' ? '/index.html' : pathname
-      const type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(file)]
-      if (!type || !/^\/[\w-]+\.\w+$/.test(file)) return missing()
-      let source = await readFile(new URL('../src' + file, import.meta.url), 'utf8')
+      const type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' }[extname(file)]
+      if (!type || !/^(\/fonts)?\/[\w-]+\.\w+$/.test(file)) return missing()
+      let source = await readFile(new URL('../src' + file, import.meta.url), type === 'font/woff2' ? undefined : 'utf8')
       if (file === '/config.js') source = source.replace(/^export const production = .*$/m, 'export const production = location.origin')
       return send(type, source)
     }
