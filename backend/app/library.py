@@ -9,10 +9,22 @@ from .embeddings import embed
 from .scraper import identity_urls, is_credit, is_end_matter, prepare
 
 CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a.reading_minutes,a.word_count,a.tag_status,a.paywalled"
-TAGS = """ARRAY(SELECT t.slug FROM article_tags x JOIN tags t ON x.tag_id=t.id
-        WHERE x.article_id=a.id ORDER BY t.slug) AS tags,
-        ARRAY(SELECT t.name FROM article_tags x JOIN tags t ON x.tag_id=t.id
-        WHERE x.article_id=a.id ORDER BY t.slug) AS tag_names"""
+VISIBLE_TAG = "(t.owner_user_id IS NULL OR t.owner_user_id={uid})"
+
+
+def tag_projection(uid=None):
+    """Tag slugs/names for article a. Shared tags always; a user's own associations only for uid."""
+    rows = """SELECT t.slug,t.name FROM article_tags x JOIN tags t ON x.tag_id=t.id
+        WHERE x.article_id=a.id AND t.owner_user_id IS NULL"""
+    if uid:
+        rows += f""" UNION SELECT t.slug,t.name FROM user_article_tags u JOIN tags t ON u.tag_id=t.id
+        WHERE u.article_id=a.id AND u.user_id={uid} AND {VISIBLE_TAG.format(uid=uid)}"""
+    return f"""ARRAY(SELECT slug FROM ({rows}) s ORDER BY slug) AS tags,
+        ARRAY(SELECT name FROM ({rows}) s ORDER BY slug) AS tag_names"""
+
+
+TAGS = tag_projection()
+USER_TAGS = tag_projection("%(uid)s")
 # Absolute cosine floor for first-pass auto-tagging (relative band still applies above it).
 AUTO_TAG_MIN_SIM = 0.45
 
@@ -33,22 +45,36 @@ def normalize_tag_key(value):
     return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
 
 
-def tag_ids(c, slugs):
+def tag_ids(c, slugs, uid=None):
+    """Resolve slugs visible to uid (shared tags only when uid is None)."""
     if len(set(slugs)) != len(slugs):
         raise ValueError("Duplicate tag")
     ids = {
         r["slug"]: r["id"]
-        for r in all_rows(c, "SELECT slug,id FROM tags WHERE slug=ANY(%s)", (slugs,))
+        for r in all_rows(
+            c,
+            "SELECT slug,id FROM tags t WHERE slug=ANY(%s) AND " + VISIBLE_TAG.format(uid="%s"),
+            (slugs, uid),
+        )
     }
     if len(ids) != len(slugs):
         raise ValueError("Unknown tag")
     return ids
 
 
-def near_duplicate_slug(c, slug, name):
-    """Return an existing slug that collides on normalized name or trivial plural, else None."""
+def near_duplicate_slug(c, slug, name, uid=None):
+    """Return an existing slug that collides on normalized name or trivial plural, else None.
+
+    With uid, only tags visible to that user are considered."""
     want_slug, want_name = normalize_tag_key(slug), normalize_tag_key(name)
-    for row in all_rows(c, "SELECT slug, name FROM tags"):
+    rows = (
+        all_rows(c, "SELECT slug, name FROM tags")
+        if uid is None
+        else all_rows(
+            c, "SELECT slug, name FROM tags t WHERE " + VISIBLE_TAG.format(uid="%s"), (uid,)
+        )
+    )
+    for row in rows:
         existing_slug, existing_name = (
             normalize_tag_key(row["slug"]),
             normalize_tag_key(row["name"]),
@@ -182,8 +208,10 @@ def delete_articles(ids):
 def merge_tag(src, dst, name=None):
     """Merge tag slug src into dst (re-pointing article and liked tags). Renames src if dst is absent."""
     with db() as c:
-        s_row = require(one(c, "SELECT id FROM tags WHERE slug=%s", (src,)))
-        d_row = one(c, "SELECT id FROM tags WHERE slug=%s", (dst,))
+        s_row = require(
+            one(c, "SELECT id FROM tags WHERE slug=%s AND owner_user_id IS NULL", (src,))
+        )
+        d_row = one(c, "SELECT id FROM tags WHERE slug=%s AND owner_user_id IS NULL", (dst,))
         if not d_row:
             c.execute(
                 "UPDATE tags SET slug=%s, name=coalesce(%s,name) WHERE id=%s",
@@ -258,7 +286,8 @@ def add_article(url, *, tags=None, added_by="agent", uid=None, **content):
                 attached = one(
                     c,
                     """WITH ranked AS (
-                         SELECT id,1-(embedding <=> %s) sim FROM tags ORDER BY sim DESC,id LIMIT 3),
+                         SELECT id,1-(embedding <=> %s) sim FROM tags WHERE owner_user_id IS NULL
+                         ORDER BY sim DESC,id LIMIT 3),
                        inserted AS (
                          INSERT INTO article_tags
                          SELECT %s,id,sim,'embedding' FROM ranked
@@ -283,7 +312,165 @@ def save_alias(c, url, aid):
     )
 
 
-def create_tag(slug, name, description):
+PERSONAL_TAG_MAX = 40
+PERSONAL_TAGS_PER_ARTICLE = 10
+
+
+def personal_tag_key(value):
+    """Canonical name and slug: 'Sci Fi', ' sci  fi ', 'SCI-FI' -> ('Sci Fi', 'sci-fi')."""
+    name = " ".join((value or "").split())
+    return name, re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")
+
+
+def visible_tag(c, uid, tag):
+    """Find a tag visible to uid by slug or name, ignoring case, spacing and punctuation."""
+    key = normalize_tag_key(tag)
+    if not key:
+        return None
+    for row in all_rows(
+        c,
+        "SELECT id,slug,name,description,owner_user_id FROM tags t WHERE "
+        + VISIBLE_TAG.format(uid="%s")
+        + " ORDER BY owner_user_id NULLS FIRST,id",
+        (uid,),
+    ):
+        if key in (normalize_tag_key(row["slug"]), normalize_tag_key(row["name"])):
+            return row
+    return None
+
+
+def public_tag(row):
+    return {
+        "id": row["id"],
+        "slug": row["slug"],
+        "name": row["name"],
+        "description": row["description"],
+        "personal": row["owner_user_id"] is not None,
+    }
+
+
+def create_personal_tag(uid, slug, name, description=None):
+    name, _ = personal_tag_key(name)
+    _, slug = personal_tag_key(slug or name)
+    description = " ".join((description or "").split()) or f"Personal tag: {name}"
+    if not 1 <= len(name) <= PERSONAL_TAG_MAX or not slug or len(slug) > PERSONAL_TAG_MAX:
+        raise ValueError(f"Tag names must be 1 to {PERSONAL_TAG_MAX} characters")
+    if len(description) > 300:
+        raise ValueError("Keep the description under 300 characters")
+    vec = embed(f"{name}: {description}")
+    with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock(578788)")
+        existing = visible_tag(c, uid, slug) or visible_tag(c, uid, name)
+        if not existing and (dup := near_duplicate_slug(c, slug, name, uid)):
+            existing = visible_tag(c, uid, dup)
+        if existing:
+            return {"tag": public_tag(existing), "created": False, "already_exists": True}
+        if one(c, "SELECT 1 FROM tags WHERE slug=%s", (slug,)):
+            raise ValueError("That tag name is unavailable, pick another")
+        tag = one(
+            c,
+            """INSERT INTO tags(slug,name,description,embedding,owner_user_id)
+               VALUES (%s,%s,%s,%s,%s) RETURNING id,slug,name,description,owner_user_id""",
+            (slug, name, description, vec, uid),
+        )
+        return {"tag": public_tag(tag), "created": True, "already_exists": False}
+
+
+def user_article_tags(c, uid, article_id):
+    return one(
+        c, f"SELECT {USER_TAGS} FROM articles a WHERE a.id=%(aid)s", {"uid": uid, "aid": article_id}
+    )
+
+
+def own_article(c, uid, article_id):
+    if not one(
+        c,
+        """SELECT 1 FROM user_articles WHERE user_id=%s AND article_id=%s AND removed_at IS NULL
+           FOR UPDATE""",
+        (uid, article_id),
+    ):
+        raise ValueError("Article is not in your library")
+
+
+def add_user_article_tag(uid, article_id, tag):
+    with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock_shared(578788)")
+        own_article(c, uid, article_id)
+        t = visible_tag(c, uid, tag)
+        if not t:
+            raise ValueError("Unknown tag. Create it first with create_tag.")
+        shared = one(
+            c, "SELECT 1 FROM article_tags WHERE article_id=%s AND tag_id=%s", (article_id, t["id"])
+        )
+        mine = one(
+            c,
+            "SELECT count(*) n FROM user_article_tags WHERE user_id=%s AND article_id=%s",
+            (uid, article_id),
+        )["n"]
+        added = None
+        if not shared:
+            if mine >= PERSONAL_TAGS_PER_ARTICLE:
+                raise ValueError(
+                    f"At most {PERSONAL_TAGS_PER_ARTICLE} of your own tags per article"
+                )
+            added = one(
+                c,
+                """INSERT INTO user_article_tags(user_id,article_id,tag_id) VALUES (%s,%s,%s)
+                   ON CONFLICT DO NOTHING RETURNING tag_id""",
+                (uid, article_id, t["id"]),
+            )
+        return {
+            "article_id": article_id,
+            "tag": t["slug"],
+            "added": bool(added),
+            **user_article_tags(c, uid, article_id),
+        }
+
+
+def remove_user_article_tag(uid, article_id, tag):
+    with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock_shared(578788)")
+        own_article(c, uid, article_id)
+        t = visible_tag(c, uid, tag)
+        if not t:
+            raise ValueError("Unknown tag")
+        removed = one(
+            c,
+            """DELETE FROM user_article_tags WHERE user_id=%s AND article_id=%s AND tag_id=%s
+               RETURNING tag_id""",
+            (uid, article_id, t["id"]),
+        )
+        if not removed:
+            if one(
+                c,
+                "SELECT 1 FROM article_tags WHERE article_id=%s AND tag_id=%s",
+                (article_id, t["id"]),
+            ):
+                raise ValueError(
+                    "That tag comes from shared tagging; only tags you added can be removed"
+                )
+            raise ValueError("That article does not have that tag")
+        return {
+            "article_id": article_id,
+            "tag": t["slug"],
+            "removed": True,
+            **user_article_tags(c, uid, article_id),
+        }
+
+
+def delete_user_tag(uid, tag):
+    with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock(578788)")
+        t = visible_tag(c, uid, tag)
+        if not t or t["owner_user_id"] != uid:
+            raise ValueError("No personal tag with that name")
+        c.execute("DELETE FROM tags WHERE id=%s AND owner_user_id=%s", (t["id"], uid))
+        return {"deleted": t["slug"]}
+
+
+def create_tag(slug, name, description, owner=None):
+    if owner is not None:
+        return create_personal_tag(owner, slug, name, description)
     name, description = name.strip(), description.strip()
     if (
         not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", slug)
@@ -402,9 +589,14 @@ def list_tags(uid=None):
         return all_rows(
             c,
             """SELECT t.slug,t.name,t.description,count(DISTINCT x.article_id) article_count
-          FROM tags t LEFT JOIN article_tags x ON t.id=x.tag_id AND (%(uid)s::bigint IS NULL OR EXISTS(
+          ,(t.owner_user_id IS NOT NULL) personal
+          FROM tags t LEFT JOIN (
+            SELECT tag_id,article_id FROM article_tags
+            UNION SELECT tag_id,article_id FROM user_article_tags WHERE user_id=%(uid)s
+          ) x ON t.id=x.tag_id AND (%(uid)s::bigint IS NULL OR EXISTS(
             SELECT 1 FROM user_articles ua WHERE ua.article_id=x.article_id
             AND ua.user_id=%(uid)s AND ua.removed_at IS NULL))
+          WHERE %(uid)s::bigint IS NULL OR t.owner_user_id IS NULL OR t.owner_user_id=%(uid)s
           GROUP BY t.id ORDER BY t.slug""",
             {"uid": uid},
         )
@@ -412,7 +604,10 @@ def list_tags(uid=None):
 
 TAG_FILTER = """(%(tag)s::text IS NULL OR EXISTS (
     SELECT 1 FROM article_tags x JOIN tags t ON t.id=x.tag_id
-    WHERE x.article_id=a.id AND t.slug=%(tag)s))"""
+    WHERE x.article_id=a.id AND t.slug=%(tag)s AND t.owner_user_id IS NULL) OR EXISTS (
+    SELECT 1 FROM user_article_tags u JOIN tags t ON t.id=u.tag_id
+    WHERE u.article_id=a.id AND u.user_id=%(uid)s AND t.slug=%(tag)s
+      AND (t.owner_user_id IS NULL OR t.owner_user_id=%(uid)s)))"""
 
 FRONT_MATTER = re.compile(
     r"skip to (?:main )?content|open in app|sign (?:up|in)|subscribe|follow|listen"
@@ -461,7 +656,7 @@ def list_articles(cursor=None, limit=50, uid=None, *, include_tags=False, tag=No
         if uid is not None
         else ""
     )
-    cols = f"{CARD},{TAGS}" if include_tags else CARD
+    cols = f"{CARD},{USER_TAGS if uid is not None else TAGS}" if include_tags else CARD
     if snippets:
         cols += ",left(a.excerpt,1024) summary,left(a.content_text,1536) intro"
     args = {
@@ -529,7 +724,7 @@ def search(query, limit=10, exclude=None, *, uid=None, mode="semantic", scope="r
         return all_rows(
             c,
             f"""WITH {TASTE}, filtered AS MATERIALIZED (
-                SELECT {CARD},{TAGS},a.excerpt,a.embedding FROM articles a WHERE {where}
+                SELECT {CARD},{USER_TAGS},a.excerpt,a.embedding FROM articles a WHERE {where}
             ), scored AS (
                 SELECT filtered.*,center,{similarity} AS similarity FROM filtered CROSS JOIN taste
                 {threshold}
@@ -560,7 +755,7 @@ def detail(article_id, include_content=False, uid=None, *, include_text=False):
     WebView only renders content_html. Pass include_text=True when a caller needs the plain text.
     """
     with db() as c:
-        cols = f"SELECT {CARD},a.excerpt,{TAGS}"
+        cols = f"SELECT {CARD},a.excerpt,{USER_TAGS if uid is not None else TAGS}"
         if include_content:
             cols += ",content_html"
             if include_text:
@@ -573,8 +768,8 @@ def detail(article_id, include_content=False, uid=None, *, include_text=False):
                     f"""{cols} FROM articles a
                 JOIN user_articles ua ON ua.article_id=a.id AND ua.removed_at IS NULL
                 LEFT JOIN reactions r ON r.article_id=a.id AND r.user_id=ua.user_id
-                WHERE ua.user_id=%s AND a.id=%s""",
-                    (uid, article_id),
+                WHERE ua.user_id=%(uid)s AND a.id=%(aid)s""",
+                    {"uid": uid, "aid": article_id},
                 )
             )
             a["highlights"] = highlights(c, uid, article_id)
