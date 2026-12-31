@@ -16,9 +16,12 @@ from .api import router
 from .auth import trusted
 from .chat import CALLBACK_PATHS, chat_scope, logger, principal, validation_detail
 from .chat import router as chat_router
+from .codex_rpc import shutdown
 from .config import secret
 from .db import database, db
 from .eval_support import router as eval_router
+from .fast_chat import router as fast_chat_router
+from .google_signin import router as google_router
 from .tools import mcp
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -48,6 +51,7 @@ async def lifespan(app):
             async with mcp.session_manager.run():
                 yield
     finally:
+        await shutdown()
         await anyio.to_thread.run_sync(context.__exit__, None, None, None)
 
 
@@ -63,7 +67,9 @@ app.add_middleware(
 # Outermost: compress article JSON (~20KB → ~0.6KB) for mobile networks.
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.include_router(router)
+app.include_router(google_router)
 app.include_router(chat_router)
+app.include_router(fast_chat_router)
 app.include_router(eval_router)
 
 
@@ -81,6 +87,8 @@ async def invalid(request, exc):
 
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request, exc):
+    if request.url.path == "/api/auth/google":
+        return JSONResponse({"detail": "Invalid sign-in request."}, 422)
     if request.url.path not in CALLBACK_PATHS:
         return await request_validation_exception_handler(request, exc)
     detail = validation_detail(exc.errors())

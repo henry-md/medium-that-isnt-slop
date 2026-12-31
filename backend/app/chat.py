@@ -22,6 +22,7 @@ from .scraper import canonical, identity_urls
 
 router = APIRouter(prefix="/api/chat")
 logger = logging.getLogger(__name__)
+CODEX_STOPPED = "Chat stopped. Check your library before retrying."
 CALLBACK_PATHS = {"/api/chat/status", "/api/chat/reply"}
 chat_scope = ContextVar("chat_scope", default=None)
 PUBLIC_COLUMNS = """m.id message_id,m.chat_id,m.text,m.reply,m.cards,m.created_at,m.received_at,
@@ -300,9 +301,15 @@ async def deliver(payload):
 
 @router.post("/messages", status_code=202)
 def send_message(body: Message, u: User, background: BackgroundTasks):
+    from .fast_chat import dispatch, enabled
+
     result, payload = accept_message(u["id"], body)
     if payload:
-        background.add_task(deliver, payload)
+        if enabled():
+            result["stream"] = True
+            background.add_task(dispatch, payload)
+        else:
+            background.add_task(deliver, payload)
     return result
 
 
@@ -311,7 +318,7 @@ def stage(row, progress, now):
         return "replied", None
     if row["superseded_at"]:
         return "error", "Retried"
-    if not row["awake_at"] and row["delivery_error"]:
+    if row["delivery_error"] and (not row["awake_at"] or row["delivery_error"] == CODEX_STOPPED):
         return "error", row["delivery_error"]
     if now >= row["token_expires_at"]:
         return "error", "The agent did not reply in time"
@@ -328,6 +335,8 @@ def stage(row, progress, now):
 
 @router.get("/messages")
 def messages(u: User, message_id: UUID | None = None, before: UUID | None = None):
+    from .fast_chat import live
+
     with db() as c:
         rows = all_rows(
             c,
@@ -356,6 +365,9 @@ def messages(u: User, message_id: UUID | None = None, before: UUID | None = None
         progress = events.get(row["message_id"], [])
         row["stage"], row["error"] = stage(row, progress, now)
         row["working_events"] = progress
+        feed = live.get(str(row["message_id"]))
+        if feed and not feed.state.get("done") and row["stage"] not in ("error", "replied"):
+            row["stream"] = True
     return {
         "messages": list(reversed(rows)),
         "next_before": rows[-1]["message_id"] if more else None,

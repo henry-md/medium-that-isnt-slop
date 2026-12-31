@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		631AE6F018EA6E920A71F001 /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = 631AE6F018EA6E920A71F002 /* GoogleSignIn */; };
 		11D8C2165E4806CEFADC7227 /* AppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61075CF8EF66B89318CC44DD /* AppUITests.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
@@ -62,6 +63,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
+				631AE6F018EA6E920A71F001 /* GoogleSignIn in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -147,6 +149,7 @@
 			name = App;
 			packageProductDependencies = (
 				4D22ABE82AF431CB00220026 /* CapApp-SPM */,
+				631AE6F018EA6E920A71F002 /* GoogleSignIn */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -199,6 +202,7 @@
 			);
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
+				631AE6F018EA6E920A71F003 /* XCRemoteSwiftPackageReference GoogleSignIn-iOS */,
 				D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
@@ -499,7 +503,20 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		631AE6F018EA6E920A71F003 /* XCRemoteSwiftPackageReference GoogleSignIn-iOS */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/google/GoogleSignIn-iOS.git";
+			requirement = {kind = exactVersion; version = 9.2.0; };
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+		631AE6F018EA6E920A71F002 /* GoogleSignIn */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 631AE6F018EA6E920A71F003 /* XCRemoteSwiftPackageReference GoogleSignIn-iOS */;
+			productName = GoogleSignIn;
+		};
 		4D22ABE82AF431CB00220026 /* CapApp-SPM */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */;
