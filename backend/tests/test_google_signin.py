@@ -11,6 +11,7 @@ from app.auth import digest
 from app.db import db
 
 AUD = "ios.reader.example"
+OWNER = "owner@example.org"
 PATH = "/api/auth/google"
 
 
@@ -18,6 +19,8 @@ PATH = "/api/auth/google"
 def issue(monkeypatch):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     monkeypatch.setenv("GOOGLE_IOS_CLIENT_ID", AUD)
+    monkeypatch.setenv("OWNER_EMAIL", OWNER)
+    monkeypatch.setattr(google_signin, "_warned_missing_owner", False)
     monkeypatch.setattr(
         google_signin.KEYS,
         "get_signing_key_from_jwt",
@@ -101,10 +104,10 @@ def test_first_verified_identity_links_existing_owner(client, issue):
     with db() as c:
         assert c.info.dbname == "mtis_test"
         before = c.execute("SELECT * FROM users").fetchone()
-    data = issue(email=google_signin.OWNER_EMAIL, sub="fixture-owner")
+    data = issue(email=OWNER, sub="fixture-owner")
     assert client.post(PATH, json=data).json()["user_id"] == before["id"]
     assert client.post(PATH, json=data).json()["user_id"] == before["id"]
-    other = issue(email=google_signin.OWNER_EMAIL, sub="different")
+    other = issue(email=OWNER, sub="different")
     assert client.post(PATH, json=other).status_code == 409
     with db() as c:
         assert c.execute("SELECT * FROM users").fetchone() == before
@@ -116,7 +119,7 @@ def test_registration_is_not_a_google_session(client):
     assert client.get("/api/me").status_code == 200
 
 
-@pytest.mark.parametrize("email", ["guest@example.org", google_signin.OWNER_EMAIL])
+@pytest.mark.parametrize("email", ["guest@example.org", OWNER])
 def test_google_does_not_block_first_registration(client, issue, email):
     with db() as c:
         assert c.info.dbname == "mtis_test"
@@ -124,5 +127,20 @@ def test_google_does_not_block_first_registration(client, issue, email):
     assert client.post(PATH, json=issue(email=email)).status_code == 409
     assert client.post("/api/auth/register", json={}).json()["user_id"] == 1
     response = client.post(PATH, json=issue(email=email)).raise_for_status()
-    expected = 1 if email == google_signin.OWNER_EMAIL else 2
+    expected = 1 if email == OWNER else 2
     assert response.json()["user_id"] == expected
+
+
+def test_unset_owner_email_skips_owner_privileges(client, issue, monkeypatch, caplog):
+    monkeypatch.delenv("OWNER_EMAIL", raising=False)
+    monkeypatch.setattr(google_signin, "_warned_missing_owner", False)
+    with db() as c:
+        assert c.info.dbname == "mtis_test"
+        before = c.execute("SELECT id FROM users WHERE id=1").fetchone()
+    with caplog.at_level("WARNING", logger="app.google_signin"):
+        response = client.post(PATH, json=issue(email=OWNER, sub="no-owner-link")).raise_for_status()
+    assert response.json()["user_id"] != before["id"]
+    assert any("OWNER_EMAIL is unset" in record.message for record in caplog.records)
+    # Second sign-in with the same subject reuses the non-owner account.
+    again = client.post(PATH, json=issue(email=OWNER, sub="no-owner-link")).raise_for_status()
+    assert again.json()["user_id"] == response.json()["user_id"]
