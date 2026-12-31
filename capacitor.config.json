@@ -1,5 +1,6 @@
 {
   "appId": "com.henrydeutsch.mediumthatisntslop",
   "appName": "medium-that-isnt-slop",
+  "loggingBehavior": "none",
   "webDir": "www"
 }
