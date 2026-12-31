@@ -1,6 +1,8 @@
 import { account, api, server, session } from './config.js'
 import { addControls, refreshAddStats } from './admin.js'
 import { browseLibrary } from './library-list.js'
+import { googleAccount } from './google.js'
+import { chatAccount } from './chat-account.js'
 import { showChat } from './chat.js'
 import { startReader, openStory, setReaderTag, syncReader } from './reader.js'
 import { $, escapeText as esc, icon, loading, rows, run, toast } from './ui.js'
@@ -193,6 +195,7 @@ function pair() {
     const code = e.target.code.value
     run(() => boot(code))
   }
+  void googleAccount(welcome)
   settings(welcome)
 }
 async function boot(code) {
@@ -272,6 +275,8 @@ async function profile() {
       const value = await api('/auth/pairing-code', 'POST')
       $('output', page).textContent = value.pairing_code + ' · Expires in 10 minutes'
     })
+  void googleAccount(page)
+  void chatAccount(page)
   settings(page)
 }
 async function recent() {

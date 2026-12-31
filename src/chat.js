@@ -1,9 +1,11 @@
+import { watchTurn } from './chat-stream.js'
 import { api } from './config.js'
 import { $, escapeText as esc, run } from './ui.js'
 
 const page = $('#chat')
 const labels = { sent: 'Sent', received: 'Received', awake: 'Awake', working: 'Working', replied: 'Replied', error: 'Needs attention' }
 const turns = new Map()
+const streams = new Map()
 const acknowledged = new Set()
 let running = false, timer, request, currentDraft, before
 const requestId = () => {
@@ -20,7 +22,7 @@ function cardTitle(card) {
 }
 
 function turnHTML(m) {
-  const working = m.working_events?.at(-1)?.text
+  const working = m.progress || m.working_events?.at(-1)?.text
   const pending = m.stage !== 'error' && m.stage !== 'replied'
   return `<div class="chat-question">${esc(m.text)}</div>
     <div class="chat-response">
@@ -30,6 +32,7 @@ function turnHTML(m) {
       ${m.stage === 'working' && working ? `<p class="chat-progress">${esc(working)}</p>` : ''}
       ${m.error ? `<p class="chat-progress">${esc(m.error)}</p>` : ''}
       ${m.stage === 'error' && !m.superseded_at ? '<button class="chat-retry">Retry</button>' : ''}
+      ${pending && m.partial ? `<div class="chat-reply partial">${esc(m.partial)}</div>` : ''}
       ${m.reply ? `<div class="chat-reply">${esc(m.reply)}</div>` : ''}
       ${(m.cards || []).map((card) => `<a class="chat-card" href="${esc(card.url)}" target="_blank" rel="noopener noreferrer">
         <span>${[card.site_name || card.source_domain, card.author].filter(Boolean).map(esc).join(' · ')}</span>
@@ -59,7 +62,10 @@ function render(messages, prepend = false, forceScroll = false) {
   const pinned = log.scrollHeight - log.clientHeight - log.scrollTop < 100
   const previousHeight = log.scrollHeight
   const first = $('.chat-turn', log)
-  for (const m of messages) {
+  for (let m of messages) {
+    const stream = streams.get(m.message_id)
+    if (m.stage === 'error' || m.stage === 'replied') stream?.controller.abort()
+    else if (stream?.latest) m = { ...m, ...stream.latest }
     let entry = turns.get(m.message_id)
     if (!entry) {
       const node = document.createElement('div')
@@ -84,6 +90,29 @@ function render(messages, prepend = false, forceScroll = false) {
   for (const m of messages) acknowledge(m)
 }
 
+function follow(id) {
+  if (!running || document.hidden || streams.has(id)) return
+  const stream = { controller: new AbortController() }
+  streams.set(id, stream)
+  watchTurn(id, stream.controller.signal, (event) => {
+    const entry = turns.get(id)
+    if (!entry || stream.controller.signal.aborted) return
+    stream.latest = event
+    render([entry.message])
+  }).catch(() => {
+    // Polling also covers older backends, lost SSE connections and backgrounded tabs.
+  }).then(async (finished) => {
+    streams.delete(id)
+    if (!finished) return
+    if (request) await request.catch(() => {})
+    void poll()
+  })
+}
+
+function stopStreams() {
+  for (const stream of streams.values()) stream.controller.abort()
+}
+
 async function poll() {
   if (!running || document.hidden || request) return
   clearTimeout(timer)
@@ -96,6 +125,7 @@ async function poll() {
     }
     $('#chat-connection').textContent = ''
     render(data.messages)
+    for (const m of data.messages) if (m.stream) follow(m.message_id)
   } catch {
     $('#chat-connection').textContent = 'Connection interrupted. Reconnecting…'
   } finally {
@@ -118,6 +148,7 @@ async function submit(text, retry, button) {
     currentDraft = null
     if (!retry) $('#chat-text').value = ''
     if (!turns.has(row.message_id)) render([{ ...row, text }], false, true)
+    if (row.stream) follow(row.message_id)
     if (request) await request.catch(() => {})
     void poll()
   } catch (error) {
@@ -131,7 +162,7 @@ let olderLoaded = false
 export function showChat(active) {
   running = active
   clearTimeout(timer)
-  if (!active) return
+  if (!active) return stopStreams()
   if (!page.children.length) {
     page.innerHTML = `<div id="chat-log" aria-label="Conversation">
       <button id="chat-older" hidden>Load earlier messages</button>
@@ -160,5 +191,6 @@ export function showChat(active) {
 }
 document.addEventListener('visibilitychange', () => {
   clearTimeout(timer)
-  if (!document.hidden && running) void poll()
+  if (document.hidden) stopStreams()
+  else if (running) void poll()
 })

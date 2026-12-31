@@ -7,14 +7,36 @@ from urllib.parse import urlsplit
 
 from fastapi.encoders import jsonable_encoder
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.tools import Tool
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from . import chat, collections, discovery, library
 from .config import BASE
 from .db import db
 
-mcp = FastMCP(
+
+def validate_action(name, arguments):
+    # FastMCP normally drops extra keys and coerces True to article ID 1.
+    # Check the original JSON before either transport can invoke a write.
+    action = CHAT_ACTIONS.get(name)
+    if action is None or not isinstance(arguments, dict):
+        raise ValueError("Unknown reader action")
+    try:
+        action.fn_metadata.arg_model.model_validate(arguments, strict=True, extra="forbid")
+    except ValidationError:
+        raise ValueError("Supply only the declared tool arguments and types") from None
+    return action
+
+
+class ReaderMCP(FastMCP):
+    async def call_tool(self, name, arguments):
+        if name in CHAT_ACTIONS:
+            validate_action(name, arguments)
+        return await super().call_tool(name, arguments)
+
+
+mcp = ReaderMCP(
     "Not Slop",
     stateless_http=True,
     json_response=True,
@@ -26,7 +48,9 @@ mcp = FastMCP(
 )
 
 
+CHAT_ACTIONS: dict[str, Tool] = {}
 SCOPED_TOOLS = {
+    "set_article_comment",
     "get_status",
     "get_user_signals",
     "list_tags",
@@ -77,6 +101,8 @@ def tool(fn):
             )
         return jsonable_encoder(result)
 
+    if fn.__name__ in SCOPED_TOOLS:
+        CHAT_ACTIONS[fn.__name__] = Tool.from_function(execute)
     return mcp.tool()(execute)
 
 
@@ -96,6 +122,25 @@ def list_users_preferences() -> list[dict]:
 def get_user_signals(user_id: int | None = None, limit: int = 50) -> dict[str, Any]:
     """Read reactions with comments, highlights, views, interests, and removals. Never re-add a removed article."""
     return discovery.signals(library.require(selected_user(user_id)), limit)
+
+
+@tool
+def set_article_comment(article_id: int, comment: str, value: int | None = None) -> dict[str, Any]:
+    """Save or edit the comment on a like or dislike. Leave value unset to keep the current
+    reaction. For a new reaction use 1 for a like or -1 for a dislike only if the reader says so."""
+    from .api import Reaction, react
+
+    uid = library.require(selected_user())
+    if value is None:
+        with db() as c:
+            row = c.execute(
+                "SELECT value FROM reactions WHERE user_id=%s AND article_id=%s",
+                (uid, article_id),
+            ).fetchone()
+        if not row:
+            raise ValueError("Ask whether the reader liked or disliked this article")
+        value = row["value"]
+    return react(article_id, Reaction(value=value, comment=comment), {"id": uid})
 
 
 @tool
