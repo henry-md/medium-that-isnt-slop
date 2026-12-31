@@ -71,7 +71,7 @@ The smoke command intentionally writes articles, a tag and recommendations. See 
 Deployed with Railway CLI 4.11.1 to project `medium-that-isnt-slop` (https://railway.com/project/38c8a4b6-b672-4394-a9fa-bc9d2e35aaed), environment production.
 
 - `db`: image `pgvector/pgvector:pg17`, volume `db-volume` at /var/lib/postgresql/data, PGDATA in a subfolder. Its password lives only in Railway and in ~/.config/medium-that-isnt-slop/railway-db-password (mode 600) on Henry's Mac. Private networking only.
-- `backend`: Dockerfile build from backend/, public domain https://backend-production-cbc05716.up.railway.app (port 8787). MCP at /mcp. Variables: DATABASE_URL (references db), PORT, PUBLIC_BASE_URL (`https://${{RAILWAY_PUBLIC_DOMAIN}}`), SHARED_SECRET, GROKBOT_WEBHOOK_URL (unset = disabled).
+- `backend`: Dockerfile build from backend/, public domain https://backend-production-cbc05716.up.railway.app (port 8787). MCP at /mcp. Variables: DATABASE_URL (references db), PORT, PUBLIC_BASE_URL (`https://${{RAILWAY_PUBLIC_DOMAIN}}`), SHARED_SECRET, GROKBOT_WEBHOOK_URL (unset = disabled), `GOOGLE_IOS_CLIENT_ID` (optional), `OWNER_EMAIL` (required for Google owner linking; leave unset to disable owner privileges via Google sign-in).
 - Seeded through MCP with `uv run python -m scripts.seed_remote <BASE_URL>` (39 articles from seed_urls.txt), then `make mcp-smoke BASE_URL=...` passed.
 - The app's default server is the Railway URL (src/config.js). The simulator still uses http://127.0.0.1:8787. Profile > Server overrides it for local development.
 

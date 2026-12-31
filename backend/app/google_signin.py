@@ -1,5 +1,6 @@
 """Native iOS Google Sign-In links an identity to the existing Postgres reader."""
 
+import logging
 import os
 import secrets
 from typing import Annotated
@@ -13,8 +14,27 @@ from .auth import User, digest
 from .db import db, one
 
 router = APIRouter(prefix="/api/auth")
-OWNER_EMAIL = "henrymdeutsch@gmail.com"
 KEYS = jwt.PyJWKClient("https://www.googleapis.com/oauth2/v3/certs", timeout=8)
+logger = logging.getLogger(__name__)
+_warned_missing_owner = False
+
+
+def owner_email():
+    """Reserved Google email that may link to the library owner (user id 1).
+
+    Set OWNER_EMAIL in the environment. When unset, Google sign-in never
+    grants owner privileges and a warning is logged once per process.
+    """
+    global _warned_missing_owner
+    raw = os.getenv("OWNER_EMAIL", "").strip()
+    if not raw:
+        if not _warned_missing_owner:
+            logger.warning(
+                "OWNER_EMAIL is unset; Google sign-in will not grant library owner privileges"
+            )
+            _warned_missing_owner = True
+        return None
+    return raw.casefold()
 
 
 class GoogleLogin(BaseModel):
@@ -61,7 +81,8 @@ def link(c, subject, email):
     owner = one(c, "SELECT id FROM users WHERE id=1 AND is_admin AND NOT is_eval FOR UPDATE")
     if not owner:
         raise HTTPException(409, "Set up the library owner before linking Google accounts.")
-    if email == OWNER_EMAIL:
+    reserved = owner_email()
+    if reserved and email == reserved:
         if one(c, "SELECT 1 FROM google_accounts WHERE user_id=1"):
             raise HTTPException(409, "This library is already linked or unavailable.")
         uid = owner["id"]
