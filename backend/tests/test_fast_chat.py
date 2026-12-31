@@ -1,0 +1,152 @@
+import asyncio
+import json
+import secrets
+import sys
+import time
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from app import chat, fast_chat, library, tools
+from app.auth import digest
+from app.db import db
+
+
+def setup_peer(tmp_path, monkeypatch, client):
+    # Use this venv's Python without relying on a shell or the developer's Codex installation.
+    exe = tmp_path / "peer"
+    exe.write_text(
+        "#!"
+        + str(Path(sys.executable).resolve())
+        + "\n"
+        + Path(__file__).with_name("codex_stub.py").read_text()
+    )
+    exe.chmod(0o700)
+    monkeypatch.setenv("CHAT_CODEX_BIN", str(exe))
+    monkeypatch.setenv("CHAT_CODEX_ROOT", str(tmp_path))
+    monkeypatch.setenv("CHAT_BACKEND", "codex")
+    device = secrets.token_urlsafe(32)
+    with db() as c:
+        uid = c.execute(
+            "INSERT INTO users(is_eval,device_token_hash) VALUES(true,%s) RETURNING id",
+            (digest(device),),
+        ).fetchone()["id"]
+    assert uid == 2
+    client.headers["Authorization"] = "Bearer " + device
+    return uid
+
+
+def wait_for(client, mid):
+    for _ in range(150):
+        msg = (
+            client.get("/api/chat/messages", params={"message_id": mid})
+            .raise_for_status()
+            .json()["messages"][0]
+        )
+        if msg["stage"] in ("error", "replied"):
+            return msg
+        time.sleep(0.02)
+    pytest.fail("turn didn't finish")
+
+
+def test_login_stream_and_fallback(client, tmp_path, monkeypatch):
+    sent = []
+
+    async def webhook(data):
+        sent.append(data["message_id"])
+
+    monkeypatch.setattr(chat, "deliver", webhook)
+    uid = setup_peer(tmp_path, monkeypatch, client)
+    monkeypatch.delenv("CHAT_BACKEND")
+    assert not client.get("/api/chat/account").json()["enabled"]
+    assert client.post("/api/chat/account/login").status_code == 503
+    off = client.post("/api/chat/messages", json={"text": "flag off"}).json()
+    assert not off.get("stream")
+    monkeypatch.setenv("CHAT_BACKEND", "codex")
+    assert not client.get("/api/chat/account").json()["signed_in"]
+    out = client.post("/api/chat/messages", json={"text": "signed out"}).json()
+    login = client.post("/api/chat/account/login").raise_for_status()
+    assert login.headers["cache-control"] == "no-store"
+    assert login.json()["user_code"] == "TEST-ONLY"
+    state = client.get("/api/chat/account").json()
+    assert state["signed_in"] and not state["pending"]
+    assert sent == [off["message_id"], out["message_id"]]
+    key = str(uuid4())
+    row = client.post("/api/chat/messages", json={"text": "Test chat", "request_id": key}).json()
+    assert row["stream"]
+    mid = row["message_id"]
+    path = f"/api/chat/messages/{mid}/stream"
+    assert client.get(path, headers={"Authorization": ""}).status_code == 401
+    with client.stream("GET", path) as response:
+        assert response.headers["content-type"].startswith("text/event-stream")
+        events = [json.loads(s[6:]) for s in response.iter_lines() if s.startswith("data: ")]
+    assert "First " in [e["delta"] for e in events]
+    assert events[-1]["done"]
+    m = wait_for(client, mid)
+    assert m["reply"] == "First words ✨" and m["first_mcp_at"] and m["awake_at"]
+    assert m["working_events"] and m["received_at"]
+    assert (
+        client.post("/api/chat/messages", json={"text": "duplicate", "request_id": key}).json()[
+            "message_id"
+        ]
+        == mid
+    )
+    assert client.get(path).status_code == 404
+    crash = client.post("/api/chat/messages", json={"text": "Test crash"}).json()
+    assert wait_for(client, crash["message_id"])["stage"] == "error"
+    assert len(sent) == 2
+    assert not client.post("/api/chat/account/logout").json()["signed_in"]
+    assert (tmp_path / f"reader-{uid}").is_dir()
+
+
+def test_dynamic_tools_are_scoped(client, monkeypatch, tmp_path):
+    uid = setup_peer(tmp_path, monkeypatch, client)
+    row, payload = chat.accept_message(uid, chat.Message(text="Organize"))
+    scope = chat.principal("Bearer " + payload["mcp_token"])
+    aid = library.add_article(
+        "https://example.org/sun", uid=uid, title="Sun", content_text="Spring sunshine " * 100
+    )["article_id"]
+
+    async def check():
+        assert set(tools.CHAT_ACTIONS) == tools.SCOPED_TOOLS
+        specs = {t["name"] for t in fast_chat.thread_settings()["dynamicTools"]}
+        assert specs == tools.SCOPED_TOOLS
+
+        async def call(tool_name, **args):
+            return await fast_chat.call_tool(scope, {"tool": tool_name, "arguments": args})
+
+        assert (await call("get_status"))["article_count"] == 1
+        assert (await call("create_tag", name="Bench"))["created"]
+        assert (await call("tag_article", article_id=aid, tag="Bench"))["added"]
+        assert "bench" in (await call("get_article", article_id=aid))["tags"]
+        await call("untag_article", article_id=aid, tag="Bench")
+        await call("delete_my_tag", tag="Bench")
+        await call("set_article_comment", article_id=aid, comment="Good", value=1)
+        await call("set_article_comment", article_id=aid, comment="Clear")
+        assert (await call("get_user_signals"))["likes"][0]["comment"] == "Clear"
+        assert (await call("display_articles_in_chat", article_ids=[aid]))["cards"][0]["id"] == aid
+        for name, args in [
+            ("remove_articles", {"article_ids": [True]}),
+            ("remove_articles", {"article_ids": [aid], "dry_run": True}),
+            ("set_article_comment", {"article_id": aid, "comment": "Invalid", "value": True}),
+            (
+                "set_user_liked_tags",
+                {"tags": [{"slug": "ai", "reason": "test", "weight": 1, "user_id": 77}]},
+            ),
+            ("delete_articles", {}),
+            ("list_users_preferences", {}),
+            ("get_status", {"user_id": 1}),
+            ("search_articles", {"exclude_viewed_by_user_id": 1}),
+        ]:
+            with pytest.raises((ValueError, tools_error)):
+                await call(name, **args)
+            assert chat.chat_scope.get() is None
+        assert (await call("get_status"))["article_count"] == 1
+        assert (await call("get_user_signals"))["likes"][0]["comment"] == "Clear"
+        await call("remove_articles", article_ids=[aid])
+        assert (await call("get_status"))["article_count"] == 0
+
+    from mcp.server.fastmcp.exceptions import ToolError as tools_error
+
+    asyncio.run(check())

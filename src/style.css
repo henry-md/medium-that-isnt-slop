@@ -737,11 +737,17 @@ dialog p {
     opacity: 0.4;
   }
 }
-@media (max-width: 360px) {
+@media (max-width: 379px) {
   #tools {
-    gap: 4px;
+    gap: 3px;
     padding-inline: 9px;
   }
+  #tools .primary {
+    gap: 5px;
+    padding-inline: 7px;
+  }
+}
+@media (max-width: 360px) {
   .page {
     padding-inline: 14px;
   }
@@ -865,6 +871,10 @@ dialog p {
   #read-mode { margin-left: auto; }
 }
 @media (max-width: 349px) {
+  .masthead:has(#read-controls:not([hidden])) {
+    padding-left: max(10px, env(safe-area-inset-left));
+  }
+  #article-count { left: max(10px, env(safe-area-inset-left)); }
   #read-mode button { min-width: 36px; padding: 0 8px; }
   #read-mode { margin-right: 0; }
 }
@@ -995,3 +1005,9 @@ dialog p {
 @media (prefers-reduced-motion: reduce) {
   .chat-stage, .chat-reply, .typing i { animation: none; }
 }
+
+.chat-account { padding: 10px 0 18px; }
+.chat-account a { color: var(--accent); display: inline-block; padding: 12px 0; }
+.device-code { display: block; font: 600 24px ui-monospace, monospace; user-select: text; -webkit-user-select: text; }
+.chat-reply.partial, .chat-response:has(.partial) .chat-stage { animation: none; }
+.google-account { display: block; margin: 0 auto 18px; padding: 12px 20px; border: 1px solid var(--line); border-radius: 24px; }
