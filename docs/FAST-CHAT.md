@@ -12,6 +12,16 @@ The authenticated POST to `/api/chat/messages` still accepts an idempotency key.
 
 The app shows three dots until reply text arrives. Stages and tool progress stay out of the transcript. Run `railway logs -s backend --json --filter "Chat turn" -n 50` to check completed turns. Each entry identifies the reader, message, route and outcome. Both durations start at message acceptance. `ttft_ms` measures the first nonblank text at the server and `total_ms` measures time to the saved reply. Webhook replies arrive in one callback, so the two durations match. Neither duration measures screen rendering.
 
+## Latency and retries
+
+In Codex mode, opening the latest chat history starts the reader’s app-server in the background if a saved login exists. Polls keep it warm while the chat stays open. An account check requests no forced token refresh. Each model turn still gets its own isolated thread.
+
+Plain greetings and unqualified questions about the total number of articles use `path=local` even when ChatGPT is disconnected. The count comes from the authenticated reader’s active memberships on each request. Filters, multiple instructions and other questions follow normal routing. A local answer stays available on its authenticated stream for 15 seconds so a late subscriber can receive text before the separate `done` event.
+
+For Codex turns, `connect_ms` includes any wait for startup. A new process adds `spawn_ms` and `init_ms`. The log also records `account_ms`, `thread_start_ms`, model, effort, input JSON bytes, and tool timings for the first 20 calls before text. `turn_to_delta_ms` includes `turn_start_ms` and model and tool waits. When a stream has already sent text at save time, `sse_ms` measures the delay from publishing the first text to the ASGI send returning. It excludes transport to the device. For signed-out webhook fallback, SSE can end before the reply. Measure the first poll with a saved reply in that case.
+
+Codex waits up to 90 seconds for the next event. The whole turn has a nine-minute limit, including tool execution. An interrupted turn gets a retryable error with the available partial text. A worker restart loses unsaved drafts and marks unfinished internal deliveries as stopped. Check for completed changes before retrying. Once the server attempts `turn/start`, it never replays the request on the webhook.
+
 ## Google
 
 Set `GOOGLE_IOS_CLIENT_ID` to the public iOS client ID in App/Info.plist to enable the native button. Leave it unset to disable new Google logins. Set `OWNER_EMAIL` to the reserved Google account that may link to the original library admin (user id 1). Leave `OWNER_EMAIL` unset to skip owner linking; Google sign-in then always creates or reuses a non-owner account. The app exchanges the ID token only with the production API. The server verifies Google's signature, issuer, audience, issued and expiry times and verified email. It maps the stable subject to the existing Postgres user. Each other verified subject starts with a separate empty library. Logout revokes that device's session. Pairing and MCP authorization still work independently.

@@ -4,21 +4,48 @@ import asyncio
 import json
 import logging
 import os
+import re
 from contextlib import suppress
 from datetime import UTC, datetime
+from time import monotonic
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import chat, codex_rpc
+from . import chat, codex_rpc, collections
 from .auth import User
+from .db import db
 from .tools import CHAT_ACTIONS, validate_action
 
 router = APIRouter(prefix="/api/chat")
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 live = {}
+IDLE_SECONDS = 90
+TURN_SECONDS = 540
+EFFORT = "low"
+
+
+def elapsed(start):
+    return round((monotonic() - start) * 1000)
+
+
+def local_answer(uid, message):
+    """Only handle whole, unqualified requests. Leave follow-ups and filters to the agent."""
+    text = " ".join(message.casefold().split()).rstrip("!?.").strip()
+    if text in {"hi", "hello", "hey"}:
+        return "Hi! What would you like to read?"
+    if re.fullmatch(
+        r"how many articles (?:are (?:there )?in my (?:library|collection)|"
+        r"do i have(?: in my (?:library|collection))?)",
+        text,
+    ):
+        with db() as c:
+            count = collections.active_count(c, uid)
+        noun = "article" if count == 1 else "articles"
+        return f"You have {count} {noun} in your library."
+    return None
 
 
 def enabled():
@@ -32,8 +59,12 @@ class Stream:
         self.uid = uid
         self.changed = asyncio.Event()
         self.state = {"stage": "sent", "partial": ""}
+        self.phases = {}
+        self.first_delta = None
 
     def update(self, **changes):
+        if self.first_delta is None and changes.get("partial", "").strip():
+            self.first_delta = monotonic()
         self.state.update(changes)
         self.changed.set()
         self.changed = asyncio.Event()
@@ -50,8 +81,17 @@ class Stream:
                 event["reset"] = True
                 event["delta"] = text
             previous = text
+            # Existing clients stop reading at done, even if it also contains a delta.
+            done = event.pop("done", False)
+            if done and not event["delta"]:
+                event["done"] = True
             yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
-            if event.get("done"):
+            if text.strip() and "sse_ms" not in self.phases:
+                # StreamingResponse has awaited ASGI send. This excludes network transit.
+                self.phases["sse_ms"] = elapsed(self.first_delta)
+            if done:
+                if not event.get("done"):
+                    yield 'data: {"done":true,"delta":""}\n\n'
                 return
             try:
                 await asyncio.wait_for(changed.wait(), 12)
@@ -190,6 +230,18 @@ class Turn:
         self.auth = "Bearer " + payload["mcp_token"]
         self.started = False
         self.first_text = None
+        self.phases = feed.phases
+        self.turn_start = None
+        self.last_text = ""
+
+    def publish(self, text):
+        if text.strip():
+            self.last_text = text
+        if self.first_text is None and self.last_text:
+            self.first_text = datetime.now(UTC)
+            if self.turn_start is not None:
+                self.phases["turn_to_delta_ms"] = elapsed(self.turn_start)
+        self.feed.update(stage="working", partial=text)
 
     async def progress(self, stage, text=None):
         result = await asyncio.to_thread(
@@ -213,7 +265,11 @@ class Turn:
         return {"success": ok, "contentItems": [{"type": "inputText", "text": text}]}
 
     async def answer(self, server):
+        started = monotonic()
         data = await server.rpc("thread/start", thread_settings())
+        self.phases["thread_start_ms"] = elapsed(started)
+        self.phases["model"] = re.sub(r"[^a-zA-Z0-9._-]", "", data.get("model") or "unknown")[:64]
+        self.phases["effort"] = EFFORT
         thread = data["thread"]["id"]
         if not data.get("isolatedDynamicTools") or not data["thread"].get("ephemeral"):
             await server.rpc("thread/unsubscribe", {"threadId": thread})
@@ -225,16 +281,20 @@ class Turn:
             text = json.dumps(
                 {k: self.payload[k] for k in ("history", "message")}, ensure_ascii=False
             )
+            self.phases["input_bytes"] = len(text.encode())
+            self.turn_start = monotonic()
+            # A lost turn/start response is ambiguous. Never replay it via webhook.
+            self.started = True
             start = await server.rpc(
                 "turn/start",
                 {
                     "threadId": thread,
-                    "effort": "low",
+                    "effort": EFFORT,
                     "input": [{"type": "text", "text": text, "text_elements": []}],
                 },
             )
             turn = start["turn"]["id"]
-            self.started = True
+            self.phases["turn_start_ms"] = elapsed(self.turn_start)
             logger.info(
                 "Chat start reader=%s message_id=%s path=codex",
                 self.feed.uid,
@@ -246,7 +306,7 @@ class Turn:
             return result
         finally:
             server.threads.pop(thread, None)
-            with suppress(Exception):
+            with suppress(Exception), asyncio.timeout(2):
                 if turn and not complete:
                     await server.rpc("turn/interrupt", {"threadId": thread, "turnId": turn})
                 await server.rpc("thread/unsubscribe", {"threadId": thread})
@@ -255,7 +315,7 @@ class Turn:
         calls = {}
         item_id = None
         draft = answer = ""
-        while msg := await events.get():
+        while msg := await asyncio.wait_for(events.get(), IDLE_SECONDS):
             method = msg["method"]
             p = msg["params"]
             if method == "turn/completed":
@@ -269,16 +329,20 @@ class Turn:
             if method == "item/tool/call":
                 cid = p["callId"]
                 if cid not in calls:
+                    started = monotonic()
                     calls[cid] = await self.tool(p)
+                    if self.first_text is None:
+                        name = p["tool"] if p["tool"] in CHAT_ACTIONS else "unknown"
+                        self.phases["pre_text_calls"] = len(calls)
+                        if len(calls) <= 20:
+                            self.phases[f"tool{len(calls)}_{name}_ms"] = elapsed(started)
                 await server.write({"id": msg["id"], "result": calls[cid]})
             elif method == "item/agentMessage/delta":
                 if item_id != p["itemId"]:
                     item_id = p["itemId"]
                     draft = ""
                 draft = (draft + p["delta"])[:32000]
-                if draft.strip() and self.first_text is None:
-                    self.first_text = datetime.now(UTC)
-                self.feed.update(stage="working", partial=draft)
+                self.publish(draft)
             elif method == "item/completed" and p["item"]["type"] == "agentMessage":
                 item = p["item"]
                 if item.get("phase") == "commentary":
@@ -287,9 +351,7 @@ class Turn:
                     self.feed.update(partial="")
                 else:
                     answer = item["text"]
-                    if answer.strip() and self.first_text is None:
-                        self.first_text = datetime.now(UTC)
-                    self.feed.update(partial=answer[:32000])
+                    self.publish(answer[:32000])
         raise codex_rpc.Unavailable
 
 
@@ -297,42 +359,67 @@ async def dispatch(payload):
     mid = payload["message_id"]
     feed = live[mid] = Stream(payload["user_id"])
     turn = Turn(payload, feed)
+    path = "local"
     try:
-        async with asyncio.timeout(540):
-            server = await codex_rpc.get_server(feed.uid)
-            if not await server.signed_in():
-                raise codex_rpc.Unavailable
+        async with asyncio.timeout(TURN_SECONDS):
+            started = monotonic()
+            result = await asyncio.to_thread(local_answer, feed.uid, payload["message"])
+            turn.phases["local_ms"] = elapsed(started)
+            if result is None:
+                path = "codex"
+                started = monotonic()
+                server = await codex_rpc.get_server(feed.uid, turn.phases)
+                turn.phases["connect_ms"] = elapsed(started)
+                started = monotonic()
+                signed_in = await server.signed_in()
+                turn.phases["account_ms"] = elapsed(started)
+                if not signed_in:
+                    raise codex_rpc.Unavailable
             await asyncio.to_thread(chat.save_delivery, mid, 1, None, None, ok=True)
             feed.update(stage="received")
-            result = await turn.answer(server)
+            if result is None:
+                result = await turn.answer(server)
+            else:
+                turn.publish(result)
             await asyncio.to_thread(
                 chat.save_reply,
                 chat.Reply(**turn.ref, reply=result),
                 turn.auth,
-                path="codex",
+                path=path,
                 first_text=turn.first_text,
+                phases=turn.phases.copy(),
             )
     except Exception as exc:
         logger.info(
-            "Codex turn stopped reader=%s message_id=%s reason=%s",
+            "Chat stopped reader=%s message_id=%s reason=%s",
             feed.uid,
             mid,
             type(exc).__name__,
         )
-        # Never hand a partially executed mutation to another agent.
-        if not turn.started and await asyncio.to_thread(chat.principal, turn.auth):
+        timeout = isinstance(exc, TimeoutError)
+        if (
+            path == "codex"
+            and not turn.started
+            and not timeout
+            and await asyncio.to_thread(chat.principal, turn.auth)
+        ):
             feed.update(partial="", done=True)
             await chat.deliver(payload)
         else:
-            chat.log_turn(payload, "codex", "stopped", turn.first_text)
-            await asyncio.to_thread(
-                chat.save_delivery,
-                mid,
-                1,
-                None,
-                chat.CODEX_STOPPED,
-                final=True,
+            error = chat.CODEX_TIMEOUT if timeout else chat.CODEX_STOPPED
+            partial = chat.callback_text(turn.auth, turn.last_text)
+            await asyncio.to_thread(chat.save_stopped, mid, error, partial)
+            chat.log_turn(
+                payload,
+                path,
+                "timeout" if timeout else "stopped",
+                turn.first_text,
+                phases=turn.phases,
             )
     finally:
         feed.update(done=True)
-        live.pop(mid, None)
+        # A local reply often finishes before the client can open its authenticated GET.
+        if path == "local":
+            asyncio.get_running_loop().call_later(15, live.pop, mid, None)
+        else:
+            live.pop(mid, None)

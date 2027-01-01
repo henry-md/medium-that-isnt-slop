@@ -151,6 +151,16 @@ for line in sys.stdin:
         assert set(body) == {"history", "message"}
         turn = str(uuid4())
         send(id=rid, result={"turn": {"id": turn}})
+        if body["message"] == "Test stall" and not Path("stalled").exists():
+            Path("stalled").touch()
+            event(
+                "item/agentMessage/delta",
+                threadId=p["threadId"],
+                turnId=turn,
+                itemId="i",
+                delta="Incomplete result",
+            )
+            continue
         advance(
             {"threadId": p["threadId"], "turnId": turn},
             plan(body["message"]),

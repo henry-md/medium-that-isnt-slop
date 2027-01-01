@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from app import chat, fast_chat, library, tools
+from app import chat, codex_rpc, fast_chat, library, tools
 from app.auth import digest
 from app.db import db
 
@@ -64,6 +64,16 @@ def test_login_stream_and_fallback(client, tmp_path, monkeypatch, caplog):
     off = client.post("/api/chat/messages", json={"text": "flag off"}).json()
     assert not off.get("stream")
     monkeypatch.setenv("CHAT_BACKEND", "codex")
+    home = tmp_path / f"reader-{uid}"
+    home.mkdir()
+    (home / "auth.json").touch()
+    client.get("/api/chat/messages").raise_for_status()
+    for _ in range(100):
+        if "Codex warm reader=2" in caplog.text:
+            break
+        time.sleep(0.02)
+    assert "Codex warm reader=2" in caplog.text
+    proc = codex_rpc._servers[uid].process
     assert not client.get("/api/chat/account").json()["signed_in"]
     out = client.post("/api/chat/messages", json={"text": "signed out"}).json()
     # The peer sends a failure in the same write as the start response.
@@ -103,6 +113,17 @@ def test_login_stream_and_fallback(client, tmp_path, monkeypatch, caplog):
     fields = dict(pair.split("=") for pair in line.split()[2:])
     assert 0 <= int(fields["ttft_ms"]) < int(fields["total_ms"])
     assert "First words" not in line
+    assert codex_rpc._servers[uid].process is proc
+    assert "spawn_ms" not in fields
+    assert fields["effort"] == "low" and fields["pre_text_calls"] == "1"
+    for metric in (
+        "account_ms",
+        "thread_start_ms",
+        "turn_to_delta_ms",
+        "tool1_get_status_ms",
+        "sse_ms",
+    ):
+        assert int(fields[metric]) >= 0
     assert (
         client.post("/api/chat/messages", json={"text": "duplicate", "request_id": key}).json()[
             "message_id"
@@ -112,6 +133,20 @@ def test_login_stream_and_fallback(client, tmp_path, monkeypatch, caplog):
     assert client.get(path).status_code == 404
     crash = client.post("/api/chat/messages", json={"text": "Test crash"}).json()
     assert wait_for(client, crash["message_id"])["stage"] == "error"
+    monkeypatch.setattr(fast_chat, "IDLE_SECONDS", 0.25)
+    stalled = client.post("/api/chat/messages", json={"text": "Test stall"}).json()["message_id"]
+    failed = wait_for(client, stalled)
+    assert failed["error"].startswith(chat.CODEX_TIMEOUT)
+    assert "Incomplete result" in failed["error"]
+    assert failed["reply"] is None and failed["replied_at"] is None
+    assert "Incomplete result" not in caplog.text
+    retry = (
+        client.post("/api/chat/messages", json={"text": "Hi", "retry_message_id": stalled})
+        .raise_for_status()
+        .json()
+    )
+    assert wait_for(client, retry["message_id"])["reply"] == "First words ✨"
+    assert wait_for(client, stalled)["superseded_at"]
     assert len(sent) == 2
     assert not client.post("/api/chat/account/logout").json()["signed_in"]
     assert (tmp_path / f"reader-{uid}").is_dir()
@@ -167,3 +202,49 @@ def test_dynamic_tools_are_scoped(client, monkeypatch, tmp_path):
     from mcp.server.fastmcp.exceptions import ToolError as tools_error
 
     asyncio.run(check())
+
+
+def test_direct_answers_use_live_membership_and_replay_sse(client, tmp_path, monkeypatch):
+    other = client.headers["Authorization"]
+    uid = setup_peer(tmp_path, monkeypatch, client)
+
+    async def unexpected(*args):
+        pytest.fail("A direct answer should never contact an agent")
+
+    monkeypatch.setattr(codex_rpc, "get_server", unexpected)
+    monkeypatch.setattr(chat, "deliver", unexpected)
+    question = "How many articles are in my library?"
+    assert fast_chat.local_answer(uid, question) == "You have 0 articles in your library."
+    library.add_article(
+        "https://example.org/a", uid=uid, title="A", content_text="Example text " * 100
+    )
+    for text, expected in [
+        ("Hi!", "Hi! What would you like to read?"),
+        (question, "You have 1 article in your library."),
+    ]:
+        mid = client.post("/api/chat/messages", json={"text": text}).json()["message_id"]
+        assert wait_for(client, mid)["reply"] == expected
+        path = f"/api/chat/messages/{mid}/stream"
+        assert client.get(path, headers={"Authorization": other}).status_code == 404
+        events = [
+            json.loads(s[6:]) for s in client.get(path).iter_lines() if s.startswith("data: ")
+        ]
+        assert events[0]["delta"] == expected and not events[0].get("done")
+        assert events[-1]["done"]
+    for text in ("Hi, find books", question + " Remove one.", "How many articles are unread?"):
+        assert fast_chat.local_answer(uid, text) is None
+    monkeypatch.setattr(fast_chat.collections, "active_count", lambda c, uid: 50)
+    assert fast_chat.local_answer(uid, question) == "You have 50 articles in your library."
+
+
+def test_worker_restart_preserves_webhook_callbacks(client, tmp_path, monkeypatch):
+    uid = setup_peer(tmp_path, monkeypatch, client)
+    row, _ = chat.accept_message(uid, chat.Message(text="Interrupted"))
+    mid = row["message_id"]
+    chat.save_delivery(mid, 1, None, None, ok=True)
+    with db() as c:
+        c.execute("UPDATE chat_messages SET created_at=now()-interval '1 day' WHERE id=%s", (mid,))
+    assert wait_for(client, mid)["error"] == chat.CODEX_STOPPED
+    chat.save_delivery(mid, 2, 200, None, ok=True)
+    m = client.get("/api/chat/messages", params={"message_id": mid}).json()["messages"][0]
+    assert m["error"] == "The agent has not started"

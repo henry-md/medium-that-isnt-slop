@@ -24,6 +24,8 @@ router = APIRouter(prefix="/api/chat")
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 CODEX_STOPPED = "Chat stopped. Check your library before retrying."
+CODEX_TIMEOUT = "ChatGPT took too long to respond. Check your library before retrying."
+STARTED_AT = datetime.now(UTC)
 CALLBACK_PATHS = {"/api/chat/status", "/api/chat/reply"}
 chat_scope = ContextVar("chat_scope", default=None)
 PUBLIC_COLUMNS = """m.id message_id,m.chat_id,m.text,m.reply,m.cards,m.created_at,m.received_at,
@@ -264,6 +266,18 @@ def save_delivery(message_id, attempt, status, error, *, ok=False, final=False):
         )
 
 
+def save_stopped(message_id, error, partial):
+    # The installed client shows error with Retry. Keep failed drafts out of completed history.
+    if partial:
+        error += " Partial reply: " + partial
+    with db() as c:
+        c.execute(
+            """UPDATE chat_messages SET delivery_error=%s
+               WHERE id=%s AND replied_at IS NULL AND superseded_at IS NULL""",
+            (error, message_id),
+        )
+
+
 # The webhook can acknowledge a large body without starting the routine.
 # Leave room below 4 KiB and put the callback fields before optional context.
 WEBHOOK_BUDGET = 3800
@@ -284,17 +298,18 @@ def webhook_body(payload):
         history = history[2:]
 
 
-def log_turn(payload, path, outcome, first_text=None, end=None):
+def log_turn(payload, path, outcome, first_text=None, end=None, phases=None):
     start = datetime.fromisoformat(payload["sent_at"])
     total = (end or datetime.now(UTC)) - start
     logger.info(
-        "Chat turn reader=%s message_id=%s path=%s outcome=%s ttft_ms=%s total_ms=%d",
+        "Chat turn reader=%s message_id=%s path=%s outcome=%s ttft_ms=%s total_ms=%d%s",
         payload["user_id"],
         payload["message_id"],
         path,
         outcome,
         round((first_text - start).total_seconds() * 1000) if first_text else "none",
         round(total.total_seconds() * 1000),
+        "".join(f" {k}={v}" for k, v in (phases or {}).items()),
     )
 
 
@@ -369,8 +384,15 @@ def stage(row, progress, now):
         return "replied", None
     if row["superseded_at"]:
         return "error", "Retried"
-    if row["delivery_error"] and (not row["awake_at"] or row["delivery_error"] == CODEX_STOPPED):
+    if row["delivery_error"] and (
+        not row["awake_at"] or row["delivery_error"].startswith((CODEX_STOPPED, CODEX_TIMEOUT))
+    ):
         return "error", row["delivery_error"]
+    # A worker restart loses in-memory Codex threads. Webhooks can still call back.
+    if row["created_at"] < STARTED_AT and row["received_at"] and row["delivery_attempts"]:
+        last = row["delivery_attempts"][-1]
+        if last.get("http_status") is None and not last.get("error"):
+            return "error", CODEX_STOPPED
     if now >= row["token_expires_at"]:
         return "error", "The agent did not reply in time"
     if not row["awake_at"] and (now - row["created_at"]).total_seconds() >= 60:
@@ -385,8 +407,14 @@ def stage(row, progress, now):
 
 
 @router.get("/messages")
-def messages(u: User, message_id: UUID | None = None, before: UUID | None = None):
-    from .fast_chat import live
+def messages(
+    u: User, background: BackgroundTasks, message_id: UUID | None = None, before: UUID | None = None
+):
+    from . import codex_rpc
+    from .fast_chat import enabled, live
+
+    if not message_id and not before and enabled():
+        background.add_task(codex_rpc.warm, u["id"])
 
     with db() as c:
         rows = all_rows(
@@ -537,7 +565,7 @@ def reply(body: Reply, authorization: str | None = Header(default=None)):
     return save_reply(body, authorization, path="webhook")
 
 
-def save_reply(body, authorization, *, path, first_text=None):
+def save_reply(body, authorization, *, path, first_text=None, phases=None):
     scope = authorized(authorization, body)
     with db() as c:
         row = lock_message(c, scope)
@@ -562,7 +590,12 @@ def save_reply(body, authorization, *, path, first_text=None):
         )["replied_at"]
     # Webhook callbacks carry the whole answer. Progress is never reply text.
     log_turn(
-        {**scope, "sent_at": row["created_at"].isoformat()}, path, "replied", first_text or end, end
+        {**scope, "sent_at": row["created_at"].isoformat()},
+        path,
+        "replied",
+        first_text or end,
+        end,
+        phases,
     )
     return {"stage": "replied", "already_replied": False}
 

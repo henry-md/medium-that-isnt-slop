@@ -8,6 +8,7 @@ import re
 from contextlib import suppress
 from itertools import count
 from pathlib import Path
+from time import monotonic
 
 # The key is the authenticated local reader ID. No account identifiers from requests.
 _servers = {}
@@ -51,10 +52,11 @@ class Server:
         self.last_signed_in = None
         self.idle = None
 
-    async def connect(self):
+    async def connect(self, phases=None):
         async with self.lock:
             if self.process and self.process.returncode is None:
                 return
+            started = monotonic()
             root = Path(os.environ["CHAT_CODEX_ROOT"])
             if not root.is_absolute():
                 raise Unavailable
@@ -78,6 +80,9 @@ class Server:
                 limit=8 * 1024 * 1024,
             )
             self.reader = asyncio.create_task(self.read(self.process))
+            spawned = monotonic()
+            if phases is not None:
+                phases["spawn_ms"] = round((spawned - started) * 1000)
             try:
                 await self.rpc(
                     "initialize",
@@ -87,6 +92,8 @@ class Server:
                     },
                 )
                 await self.write({"method": "initialized", "params": {}})
+                if phases is not None:
+                    phases["init_ms"] = round((monotonic() - spawned) * 1000)
             except BaseException:
                 await self.stop()
                 raise
@@ -232,13 +239,39 @@ class Server:
                 self.finish_login("cancelled")
 
 
-async def get_server(uid):
+async def get_server(uid, phases=None):
     if uid not in _servers:
         _servers[uid] = Server(uid)
     server = _servers[uid]
     server.touch()
-    await server.connect()
+    await server.connect(phases)
     return server
+
+
+async def warm(uid):
+    """Start a saved session on chat open. Later history polls only reset idle time."""
+    server = _servers.get(uid)
+    if server and server.process and server.process.returncode is None:
+        server.touch()
+        return
+    home = Path(os.environ["CHAT_CODEX_ROOT"]) / f"reader-{uid}"
+    phases = {}
+    started = monotonic()
+    try:
+        if not await asyncio.to_thread((home / "auth.json").is_file):
+            return
+        server = await get_server(uid, phases)
+        if "spawn_ms" in phases:
+            await server.signed_in()
+            logger.info(
+                "Codex warm reader=%d spawn_ms=%d init_ms=%d total_ms=%d",
+                uid,
+                phases["spawn_ms"],
+                phases["init_ms"],
+                (monotonic() - started) * 1000,
+            )
+    except Exception as exc:
+        logger.info("Codex warm reader=%d error=%s", uid, type(exc).__name__)
 
 
 async def shutdown():
