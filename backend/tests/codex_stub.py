@@ -140,17 +140,38 @@ for line in sys.stdin:
         signed_in = False
     elif method == "thread/start":
         assert p["isolatedDynamicTools"] and p["environments"] == [] and p["ephemeral"]
+        assert "without calling tools" in p["developerInstructions"]
+        assert "[[cards:" in p["developerInstructions"]
         names = {t["name"] for t in p["dynamicTools"]}
-        assert "delete_articles" not in names and "get_status" in names
+        assert "delete_articles" not in names
+        assert {"get_status", "display_articles_in_chat", "tag_article", "get_article"} <= names
         tid = str(uuid4())
         threads.add(tid)
         res = {"thread": {"id": tid, "ephemeral": True}, "isolatedDynamicTools": True}
     elif method == "turn/start":
         assert p["threadId"] in threads
         body = json.loads(p["input"][0]["text"])
-        assert set(body) == {"history", "message"}
+        assert p["effort"] == "low"
+        assert set(body) == {"library", "history", "message"}
+        assert all("message_id" not in entry for entry in body["history"])
         turn = str(uuid4())
         send(id=rid, result={"turn": {"id": turn}})
+        if body["message"] == "Suggest one article to read next":
+            snapshot = body["library"]
+            assert snapshot["total"] == 1
+            article = dict(zip(snapshot["columns"], snapshot["articles"][0], strict=True))
+            assert article["tags"] == ["science"]
+            ref = {"threadId": p["threadId"], "turnId": turn}
+            deltas = ["Try ", article["title"], "\n[", "[ca", "rds:", str(article["id"]), "]", "]"]
+            for delta in deltas:
+                event("item/agentMessage/delta", **ref, itemId="i", delta=delta)
+                time.sleep(0.025)
+            item = {"type": "agentMessage", "phase": "final_answer", "text": "".join(deltas)}
+            event("item/completed", **ref, item=item)
+            event(
+                "turn/completed", threadId=p["threadId"], turn={"id": turn, "status": "completed"}
+            )
+            continue
         if body["message"] == "Test stall" and not Path("stalled").exists():
             Path("stalled").touch()
             event(

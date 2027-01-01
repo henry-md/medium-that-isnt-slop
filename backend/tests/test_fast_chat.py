@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from app import chat, codex_rpc, fast_chat, library, tools
+from app import chat, chat_context, codex_rpc, fast_chat, library, tools
 from app.auth import digest
 from app.db import db
 
@@ -249,3 +249,157 @@ def test_worker_restart_preserves_webhook_callbacks(client, tmp_path, monkeypatc
     chat.save_delivery(mid, 2, 200, None, ok=True)
     m = client.get("/api/chat/messages", params={"message_id": mid}).json()["messages"][0]
     assert m["error"] == "The agent has not started"
+
+
+def test_library_snapshot_is_fresh_and_scoped(client, tmp_path, monkeypatch):
+    uid = setup_peer(tmp_path, monkeypatch, client)
+    empty = chat_context.library_summary(uid)
+    assert empty["total"] == empty["unread"] == 0 and empty["articles"] == []
+    with db() as c:
+        other = c.execute(
+            "INSERT INTO users(device_token_hash) VALUES('other') RETURNING id"
+        ).fetchone()["id"]
+
+    def add(reader, title):
+        return library.add_article(
+            f"https://example.org/{title}",
+            uid=reader,
+            title=title,
+            tags=["science"],
+            content_text="The solar wind " * 80,
+        )["article_id"]
+
+    sun = add(uid, "Sun")
+    add(other, "Sun")
+    add(other, "Private")
+    moon = add(uid, "Moon")
+    viewed = add(uid, "Mars")
+    library.create_personal_tag(uid, "sky", "Sky")
+    library.add_user_article_tag(uid, sun, "sky")
+    library.create_personal_tag(other, "secret", "Secret")
+    library.add_user_article_tag(other, sun, "secret")
+    with db() as c:
+        c.execute(
+            "INSERT INTO views(user_id,article_id,max_scroll_pct) VALUES(%s,%s,90)", (uid, viewed)
+        )
+        c.execute("INSERT INTO reactions(user_id,article_id,value) VALUES(%s,%s,-1)", (uid, viewed))
+    summary = chat_context.library_summary(uid)
+    assert summary["total"] == 3 and summary["unread"] == 2 and "more" not in summary
+    rows = [dict(zip(summary["columns"], row, strict=True)) for row in summary["articles"]]
+    assert [r["id"] for r in rows] == [moon, sun, viewed]
+    assert rows[1]["title"] == "Sun" and rows[1]["tags"] == ["science", "sky"]
+    assert rows[1]["blurb"].startswith("The solar wind") and len(rows[1]["blurb"]) == 100
+    assert rows[2]["viewed"] and rows[2]["reaction"] == "dislike"
+    fast_chat.collections.remove(uid, [sun])
+    updated = chat_context.library_summary(uid)
+    assert updated["total"] == 2 and updated["unread"] == 1
+    assert [r[0] for r in updated["articles"]] == [moon, viewed]
+
+
+def test_summary_caps_encoded_bytes_and_prioritizes_first_rows():
+    def rows(n, title):
+        return [
+            dict(
+                article_id=i,
+                title=title,
+                tags=["science"],
+                reading_minutes=5,
+                viewed=False,
+                value=None,
+                author=None,
+                source_domain="example.org",
+                excerpt='✨"\\' * 100,
+                total=n,
+                unread=n,
+            )
+            for i in range(n, 0, -1)
+        ]
+
+    for n, title in [(50, "Earth"), (500, "宇宙✨" * 100)]:
+        summary = chat_context.summarize(rows(n, title)[:100])
+        assert len(chat_context.compact(summary).encode()) <= 6000
+        assert summary["total"] == n
+        articles = summary["articles"]
+        assert articles[0][-1] and articles[0][0] == n
+        if n == 50:
+            assert len(articles) == 50 and "more" not in summary
+        else:
+            assert 0 < len(articles) < n and "list_articles" in summary["more"]
+
+
+def test_card_markers_are_hidden_and_validated():
+    marker = "[[cards:3, 9,3,0,-7,x,9223372036854775808,4]]"
+    for i in range(len(marker) + 1):
+        assert fast_chat.split_cards("Try these\n" + marker[:i], streaming=True)[0] == "Try these"
+    assert fast_chat.split_cards("Try these\n" + marker) == ("Try these", [3, 9, 4])
+    assert fast_chat.split_cards("Try these\n[[cards:123") == ("Try these", [])
+    assert fast_chat.split_cards("Read [the post]") == ("Read [the post]", [])
+    many = ",".join(map(str, range(1, 42)))
+    assert fast_chat.split_cards(f"Hi [[cards:{many}]]{marker}")[1] == list(range(1, 31))
+
+
+def test_recommendation_stream_saves_card_without_tools(client, tmp_path, monkeypatch, caplog):
+    uid = setup_peer(tmp_path, monkeypatch, client)
+
+    async def signed_in(server):
+        return True
+
+    monkeypatch.setattr(codex_rpc.Server, "signed_in", signed_in)
+    aid = library.add_article(
+        "https://example.org/sun",
+        uid=uid,
+        title="Sun",
+        tags=["science"],
+        content_text="The solar wind " * 80,
+    )["article_id"]
+    question = "Suggest one article to read next"
+    mid = client.post("/api/chat/messages", json={"text": question}).json()["message_id"]
+    with client.stream("GET", f"/api/chat/messages/{mid}/stream") as response:
+        events = [json.loads(s[6:]) for s in response.iter_lines() if s.startswith("data: ")]
+    assert events[-1]["done"]
+    assert not any(e.get("reset") for e in events)
+    saved = wait_for(client, mid)
+    assert "".join(e["delta"] for e in events) == saved["reply"] == "Try Sun"
+    assert [card["id"] for card in saved["cards"]] == [aid]
+    assert saved["first_mcp_at"] is None and not saved["working_events"]
+    assert "summary_bytes=" in caplog.text and "pre_text_calls=" not in caplog.text
+    assert "Try Sun" not in caplog.text and "solar wind" not in caplog.text
+    _, payload = chat.accept_message(uid, chat.Message(text="Why?"))
+    context = json.loads(chat_context.turn_input(payload, None))
+    assert context["history"] == [
+        {"role": "user", "text": question},
+        {"role": "assistant", "text": "Try Sun", "article_ids": [aid]},
+    ]
+
+
+def test_card_ids_checked_again_when_saving(client, tmp_path, monkeypatch):
+    uid = setup_peer(tmp_path, monkeypatch, client)
+    with db() as c:
+        other = c.execute(
+            "INSERT INTO users(device_token_hash) VALUES('other') RETURNING id"
+        ).fetchone()["id"]
+    ids = [
+        library.add_article(
+            f"https://example.org/{i}",
+            uid=reader,
+            title=f"Story {i}",
+            content_text="Example words " * 100,
+        )["article_id"]
+        for i, reader in enumerate([uid, other, uid, uid])
+    ]
+    first, private, stale, last = ids
+    ref, payload = chat.accept_message(uid, chat.Message(text="Which are about science?"))
+    reply, cards = fast_chat.split_cards(f"Try these\n[[cards:{last},{private},{stale},{first}]]")
+    fast_chat.collections.remove(uid, [stale])
+    chat.save_reply(
+        chat.Reply(
+            chat_id=ref["chat_id"],
+            message_id=ref["message_id"],
+            reply=reply,
+            displayed_article_ids=cards,
+        ),
+        "Bearer " + payload["mcp_token"],
+        path="codex",
+    )
+    saved = wait_for(client, str(ref["message_id"]))
+    assert [card["id"] for card in saved["cards"]] == [last, first]

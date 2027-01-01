@@ -12,15 +12,17 @@ CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a
 VISIBLE_TAG = "(t.owner_user_id IS NULL OR t.owner_user_id={uid})"
 
 
-def tag_projection(uid=None):
+def tag_projection(uid=None, *, include_names=True):
     """Tag slugs/names for article a. Shared tags always; a user's own associations only for uid."""
     rows = """SELECT t.slug,t.name FROM article_tags x JOIN tags t ON x.tag_id=t.id
         WHERE x.article_id=a.id AND t.owner_user_id IS NULL"""
     if uid:
         rows += f""" UNION SELECT t.slug,t.name FROM user_article_tags u JOIN tags t ON u.tag_id=t.id
         WHERE u.article_id=a.id AND u.user_id={uid} AND {VISIBLE_TAG.format(uid=uid)}"""
-    return f"""ARRAY(SELECT slug FROM ({rows}) s ORDER BY slug) AS tags,
-        ARRAY(SELECT name FROM ({rows}) s ORDER BY slug) AS tag_names"""
+    projection = f"ARRAY(SELECT slug FROM ({rows}) s ORDER BY slug) AS tags"
+    if include_names:
+        projection += f", ARRAY(SELECT name FROM ({rows}) s ORDER BY slug) AS tag_names"
+    return projection
 
 
 TAGS = tag_projection()
