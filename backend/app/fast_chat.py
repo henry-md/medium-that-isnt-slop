@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from contextlib import suppress
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
@@ -16,6 +17,7 @@ from .tools import CHAT_ACTIONS, validate_action
 
 router = APIRouter(prefix="/api/chat")
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 live = {}
 
 
@@ -187,6 +189,7 @@ class Turn:
         self.ref = {k: payload[k] for k in ("chat_id", "message_id")}
         self.auth = "Bearer " + payload["mcp_token"]
         self.started = False
+        self.first_text = None
 
     async def progress(self, stage, text=None):
         result = await asyncio.to_thread(
@@ -232,6 +235,11 @@ class Turn:
             )
             turn = start["turn"]["id"]
             self.started = True
+            logger.info(
+                "Chat start reader=%s message_id=%s path=codex",
+                self.feed.uid,
+                self.ref["message_id"],
+            )
             await self.progress("awake")
             result = await self.consume(server, events, turn)
             complete = True
@@ -268,6 +276,8 @@ class Turn:
                     item_id = p["itemId"]
                     draft = ""
                 draft = (draft + p["delta"])[:32000]
+                if draft.strip() and self.first_text is None:
+                    self.first_text = datetime.now(UTC)
                 self.feed.update(stage="working", partial=draft)
             elif method == "item/completed" and p["item"]["type"] == "agentMessage":
                 item = p["item"]
@@ -277,6 +287,8 @@ class Turn:
                     self.feed.update(partial="")
                 else:
                     answer = item["text"]
+                    if answer.strip() and self.first_text is None:
+                        self.first_text = datetime.now(UTC)
                     self.feed.update(partial=answer[:32000])
         raise codex_rpc.Unavailable
 
@@ -293,14 +305,26 @@ async def dispatch(payload):
             await asyncio.to_thread(chat.save_delivery, mid, 1, None, None, ok=True)
             feed.update(stage="received")
             result = await turn.answer(server)
-            await asyncio.to_thread(chat.reply, chat.Reply(**turn.ref, reply=result), turn.auth)
+            await asyncio.to_thread(
+                chat.save_reply,
+                chat.Reply(**turn.ref, reply=result),
+                turn.auth,
+                path="codex",
+                first_text=turn.first_text,
+            )
     except Exception as exc:
-        logger.info("Codex turn stopped (%s)", type(exc).__name__)
+        logger.info(
+            "Codex turn stopped reader=%s message_id=%s reason=%s",
+            feed.uid,
+            mid,
+            type(exc).__name__,
+        )
         # Never hand a partially executed mutation to another agent.
         if not turn.started and await asyncio.to_thread(chat.principal, turn.auth):
             feed.update(partial="", done=True)
             await chat.deliver(payload)
         else:
+            chat.log_turn(payload, "codex", "stopped", turn.first_text)
             await asyncio.to_thread(
                 chat.save_delivery,
                 mid,

@@ -22,6 +22,7 @@ from .scraper import canonical, identity_urls
 
 router = APIRouter(prefix="/api/chat")
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 CODEX_STOPPED = "Chat stopped. Check your library before retrying."
 CALLBACK_PATHS = {"/api/chat/status", "/api/chat/reply"}
 chat_scope = ContextVar("chat_scope", default=None)
@@ -283,14 +284,30 @@ def webhook_body(payload):
         history = history[2:]
 
 
+def log_turn(payload, path, outcome, first_text=None, end=None):
+    start = datetime.fromisoformat(payload["sent_at"])
+    total = (end or datetime.now(UTC)) - start
+    logger.info(
+        "Chat turn reader=%s message_id=%s path=%s outcome=%s ttft_ms=%s total_ms=%d",
+        payload["user_id"],
+        payload["message_id"],
+        path,
+        outcome,
+        round((first_text - start).total_seconds() * 1000) if first_text else "none",
+        round(total.total_seconds() * 1000),
+    )
+
+
 async def deliver(payload):
     url = os.getenv("GROKBOT_CHAT_WEBHOOK_URL", "").strip()
     key = os.getenv("GROKBOT_CHAT_WEBHOOK_SECRET", "").strip()
     aid = payload["message_id"]
+    logger.info("Chat start reader=%s message_id=%s path=webhook", payload["user_id"], aid)
     if not url or not key:
         await anyio.to_thread.run_sync(
             lambda: save_delivery(aid, 0, None, "Chat webhook is not configured", final=True)
         )
+        log_turn(payload, "webhook", "unconfigured")
         return
     body = webhook_body(payload)
     if body is None:
@@ -303,6 +320,7 @@ async def deliver(payload):
                 final=True,
             )
         )
+        log_turn(payload, "webhook", "oversize")
         return
     logger.info("Chat webhook message_id=%s bytes=%d", aid, len(body))
     async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
@@ -329,6 +347,7 @@ async def deliver(payload):
             )
             if ok:
                 return
+    log_turn(payload, "webhook", "delivery_failed")
 
 
 @router.post("/messages", status_code=202)
@@ -515,6 +534,10 @@ def attach_cards(scope, ids, urls, note):
 
 @router.post("/reply")
 def reply(body: Reply, authorization: str | None = Header(default=None)):
+    return save_reply(body, authorization, path="webhook")
+
+
+def save_reply(body, authorization, *, path, first_text=None):
     scope = authorized(authorization, body)
     with db() as c:
         row = lock_message(c, scope)
@@ -531,11 +554,17 @@ def reply(body: Reply, authorization: str | None = Header(default=None)):
             row["cards"],
             card_rows(c, body.displayed_article_ids, [], available=scope["user_id"]),
         )
-        c.execute(
-            "UPDATE chat_messages SET reply=%s,replied_at=now(),cards=%s WHERE id=%s",
+        end = one(
+            c,
+            """UPDATE chat_messages SET reply=%s,replied_at=now(),cards=%s
+               WHERE id=%s RETURNING replied_at""",
             (text, Jsonb(cards), row["id"]),
-        )
-        return {"stage": "replied", "already_replied": False}
+        )["replied_at"]
+    # Webhook callbacks carry the whole answer. Progress is never reply text.
+    log_turn(
+        {**scope, "sent_at": row["created_at"].isoformat()}, path, "replied", first_text or end, end
+    )
+    return {"stage": "replied", "already_replied": False}
 
 
 @router.post("/visible")
