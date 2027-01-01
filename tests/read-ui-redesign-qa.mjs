@@ -95,7 +95,7 @@ async function metrics(page) {
     return { firstRowY: rows[0].top, tabTop, above844: full(844), aboveTabs: full(tabTop) }
   })
   console.log('Space metrics (CSS px)', JSON.stringify(m))
-  assert.equal(await page.locator('#read-tags [data-tag]').count(), 10)
+  assert.equal(await page.locator('#read-tags [data-tag]').count(), 14)
   assert.ok(m.aboveTabs >= 5, 'Expected five full rows above the tab bar')
 }
 
@@ -134,37 +134,61 @@ async function checkTags(page) {
   const expected = ['science', 'culture', 'nature', 'cities', 'art', 'travel', 'books',
     'design', 'history', 'music', 'food', 'tech', 'space', 'film']
   const counts = [13, 12, 11, 10, 9, 8, 7, 6, 5, 5, 4, 3, 2, 1]
-  async function state(n, text) {
-    assert.deepEqual(await pills.evaluateAll(els => els.map(el => el.dataset.tag)), expected.slice(0, n))
-    assert.deepEqual((await pills.locator('span').allTextContents()).map(Number), counts.slice(0, n))
-    assert.equal(await more.innerText(), text)
-    assert.equal(await more.getAttribute('aria-expanded'), String(n === 14))
-    assert.ok(await more.isVisible())
+  const bar = page.locator('#read-tags')
+  async function state(expanded) {
+    assert.deepEqual(await pills.evaluateAll(els => els.map(el => el.dataset.tag)), expected)
+    assert.deepEqual((await pills.locator('span').allTextContents()).map(Number), counts)
+    assert.equal(await more.innerText(), expanded ? 'See less' : 'See more')
+    assert.equal(await more.getAttribute('aria-expanded'), String(expanded))
+    const bounds = await bar.evaluate(el => {
+      const button = el.lastElementChild
+      const rect = button.getBoundingClientRect()
+      return {
+        reachable: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === button,
+        rows: new Set([...el.children].map(b => b.offsetTop)).size,
+        overflow: el.scrollWidth > el.clientWidth,
+        scrollable: getComputedStyle(el).overflowX === 'auto',
+      }
+    })
+    assert.ok(bounds.reachable)
+    assert.equal(bounds.rows > 1, expanded)
+    assert.equal(bounds.overflow, !expanded)
+    assert.equal(bounds.scrollable, !expanded)
   }
-  await state(10, 'See more')
+  await state(false)
+  await bar.evaluate(el => { el.scrollLeft = el.scrollWidth })
+  assert.ok(await bar.evaluate(el => el.scrollLeft > 0))
+  await state(false)
+  assert.ok(await pill(page, 'film').evaluate(el =>
+    el.getBoundingClientRect().right <= el.parentNode.lastElementChild.getBoundingClientRect().left))
   await more.click()
-  await state(14, 'See less')
+  await state(true)
   await shot(page, '02-read-tags-expanded')
   await more.click()
-  await state(10, 'See more')
+  await state(false)
   await withFixture(8, 20, async (small, { origin }) => {
     await small.goto(origin)
     await listReady(small, 20)
-    assert.equal(await small.locator('#read-tags button').count(), 8)
-    assert.equal(await small.locator('.more-tags').count(), 0)
+    assert.equal(await small.locator('#read-tags [data-tag]').count(), 8)
+    await small.getByRole('button', { name: 'See more' }).click()
+    assert.ok(await small.getByRole('button', { name: 'See less' }).isVisible())
   })
 }
 
 async function checkImages(page, articles) {
   for (const item of articles.slice(5, 8)) {
-    const button = row(page, item.id)
-    await button.locator('img').waitFor({ state: 'detached' })
-    const widths = await button.evaluate(el => [el.clientWidth, el.querySelector('.summary-text').clientWidth])
-    assert.ok(widths[0] > 300 && widths[0] === widths[1], `Empty image slot on ${item.title}`)
+    const image = row(page, item.id).locator('img')
+    await page.waitForFunction(id => {
+      const img = document.querySelector(`[data-id="${id}"] img`)
+      return img?.naturalWidth && img.getAttribute('src') === img.dataset.fallback
+    }, item.id)
+    assert.match(await image.getAttribute('src'), /^fallbacks\/\d+\.svg$/)
   }
   assert.equal(await row(page, articles[6].id).locator('.snippet').innerText(), articles[6].excerpt)
   const img = row(page, articles[8].id).locator('img')
   await page.waitForFunction(() => document.querySelector('.title-row img')?.naturalWidth > 0)
+  assert.equal(await img.getAttribute('src'), articles[8].image_url)
+  assert.deepEqual(await img.evaluate(el => [el.width, el.height]), [76, 88])
   assert.deepEqual(await img.evaluate(el => [el.loading, el.decoding, getComputedStyle(el).objectFit]),
     ['lazy', 'async', 'cover'])
 }
@@ -176,8 +200,9 @@ async function checkLayout(page, long) {
       const css = getComputedStyle(el)
       return { clamp: css.webkitLineClamp, lines: el.getBoundingClientRect().height / parseFloat(css.lineHeight) }
     })
-    assert.equal(info.clamp, '2')
-    assert.ok(Math.abs(info.lines - 2) < 0.05, `${selector} did not clamp at two lines`)
+    const lines = selector === 'b' ? 2 : 1
+    assert.equal(info.clamp, String(lines))
+    assert.ok(Math.abs(info.lines - lines) < 0.05, `${selector} did not clamp at ${lines} lines`)
   }
   const layout = await page.evaluate(() => {
     const collisions = []
@@ -271,8 +296,12 @@ async function primary(page, { origin, articles, requests }) {
     await listReady(page, 1)
     await checkCount(page, 1)
     await page.locator('.more-tags').click()
-    assert.equal(await page.locator('#read-tags [data-tag]').count(), 10)
+    assert.equal(await page.locator('#read-tags [data-tag]').count(), 14)
     assert.equal(await pill(page, 'film').getAttribute('aria-pressed'), 'true')
+    assert.ok(await pill(page, 'film').evaluate(el => {
+      const bounds = el.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= el.parentNode.lastElementChild.getBoundingClientRect().left
+    }))
     await pill(page, 'film').click()
     await listReady(page, 20)
     await checkCount(page, 20)
@@ -291,28 +320,49 @@ async function primary(page, { origin, articles, requests }) {
   })
 }
 
-async function preview(page, { origin, articles }, design) {
+async function covers(page, { origin, articles, requests }) {
   // Fixture IDs 19 and 11 hash to the same slot. Removing the middle
   // row must shift the broken photo's fallback and its matching hero.
   const first = articles.find(a => a.id === 19)
   const broken = articles.find(a => a.id === 11)
-  first.image_url = '/page/favicon.png'
+  const middle = articles.find(a => a.id === 15)
+  middle.image_url = '/illustrations/lake.svg'
+  first.image_url = '/illustrations/favicon.png'
   broken.image_url = '/illustrations/missing.svg'
-  articles.splice(0, articles.length, first, articles[0], broken)
-  await page.goto(origin + '?design=' + design)
+  articles.splice(0, articles.length, first, middle, broken)
+  await page.goto(origin)
   await listReady(page, 3)
   const loaded = selector => page.waitForFunction(s => document.querySelector(s)?.naturalWidth > 0, selector)
   await loaded('[data-id="11"] img')
   const src = id => row(page, id).locator('img').getAttribute('src')
-  assert.equal(await src(20), '/illustrations/lake.svg')
+  assert.equal(await src(15), '/illustrations/lake.svg')
   assert.equal(await src(19), 'fallbacks/17.svg')
   assert.equal(await src(11), await src(19))
-  await page.locator('[data-remove="20"]').click()
+  await page.locator('[data-remove="15"]').click()
   await listReady(page, 2)
   assert.equal(await src(11), 'fallbacks/18.svg')
   await row(page, 11).click()
   await loaded('.hero img')
   assert.equal(await page.locator('.hero img').getAttribute('src'), await src(11))
+
+  // Restore the broken image without a rendered list.
+  await page.evaluate(() => { localStorage.readViewModeV2 = 'swipe' })
+  await page.reload()
+  await loaded('.hero img[src="fallbacks/18.svg"]')
+  assert.equal(await page.locator('.title-row').count(), 0)
+  await mode(page, 'list').click()
+  await listReady(page, 2)
+  assert.equal(await src(11), 'fallbacks/18.svg')
+
+  // Only article 11 has Design. The unfiltered row must not override its new slot.
+  await mode(page, 'swipe').click()
+  await pill(page, 'design').click()
+  await loaded('.hero img[src="fallbacks/17.svg"]')
+  await mode(page, 'list').click()
+  await listReady(page, 1)
+  await loaded('[data-id="11"] img')
+  assert.equal(await src(11), 'fallbacks/17.svg')
+  assert.ok(!requests.some(r => r.path.includes('favicon')))
 }
 
 async function paging(page, { origin, articles, requests }) {
@@ -350,8 +400,7 @@ try {
   browser = await webkit.launch({ headless: true })
   await withFixture(14, 20, primary)
   await check('Filtered cursor paging', () => withFixture(14, 220, paging))
-  for (const design of ['A', 'B', 'C'])
-    await check('Preview ' + design, () => withFixture(14, 20, (page, mock) => preview(page, mock, design)))
+  await check('Bookshelf and direct swipe covers', () => withFixture(14, 20, covers))
   await check('No page errors or off-origin requests', () => assert.deepEqual(errors, []))
 } catch (error) {
   console.error('FAIL WebKit harness', error.message.split('\n')[0])

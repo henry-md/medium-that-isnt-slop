@@ -93,6 +93,8 @@ export function createFixture(tagCount = 14, size = stories.length) {
       tags: assigned.map(t => t.slug), tag_names: assigned.map(t => t.name),
     }
   })
+  // An icon is present in the scraped data but must never be requested.
+  articles[6].image_url = '/illustrations/favicon.png'
   // Exercise older servers too.
   articles[6].excerpt = articles[6].snippet
   delete articles[6].snippet
@@ -105,6 +107,7 @@ export function createFixture(tagCount = 14, size = stories.length) {
     const json = value => send('application/json', JSON.stringify(value ?? null))
     const missing = () => res.writeHead(404).end()
     if (pathname.startsWith('/illustrations/')) {
+      requests.push({ path: pathname, params: searchParams })
       const scene = scenes[pathname.split('/').pop().split('.')[0]]
       return scene ? send('image/svg+xml', `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="450" viewBox="0 0 600 300">${scene}</svg>`) : missing()
     }

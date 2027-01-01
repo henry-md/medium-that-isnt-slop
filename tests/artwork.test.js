@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync } from 'node:fs'
-import { fallbackCount, fallbackFor, extractedImage, recoverImage } from '../src/artwork.js'
+import { fallbackCount, fallbackFor, orderedCovers, extractedImage, recoverImage } from '../src/artwork.js'
 
 test('an ID has the same cover across renders and string/number conversions', () => {
   assert.equal(fallbackFor(93), 'fallbacks/16.svg')
@@ -21,6 +21,22 @@ test('ordered assignments stay distinct across page boundaries and repeated coll
   assert.equal(new Set(sequence).size, fallbackCount)
   const files = readdirSync(new URL('../src/fallbacks/', import.meta.url))
   assert.deepEqual(new Set(sequence), new Set(files.map(file => 'fallbacks/' + file)))
+})
+
+test('direct swipes share ordered pages and resolve collisions without rendering rows', async () => {
+  const calls = []
+  const cover = orderedCovers(async cursor => {
+    calls.push(cursor)
+    return cursor === undefined
+      ? { items: [{ id: 19 }], next_cursor: 19 }
+      : { items: [{ id: 11 }, { id: 7 }], next_cursor: null }
+  })
+  assert.deepEqual(await Promise.all([cover(11), cover(19)]), ['fallbacks/18.svg', 'fallbacks/17.svg'])
+  assert.equal(await cover(11), 'fallbacks/18.svg')
+  assert.equal(await cover(5), fallbackFor(5))
+  assert.deepEqual(calls, [undefined, 19])
+  const filtered = orderedCovers(async () => ({ items: [{ id: 11 }], next_cursor: null }))
+  assert.equal(await filtered(11), 'fallbacks/17.svg')
 })
 
 test('real image URLs survive trimming, query strings and incidental icon text', () => {

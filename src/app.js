@@ -1,4 +1,3 @@
-import { design } from './read-design.js'
 import { account, api, server, session } from './config.js'
 import { addControls, refreshAddStats } from './admin.js'
 import { browseLibrary } from './library-list.js'
@@ -94,17 +93,14 @@ async function refreshCount(total) {
 function renderTags() {
   renderCount()
   tagBar.hidden = active !== 'read' || !tags.length
-  const rail = mode === 'swipe' || !!design
-  tagBar.classList.toggle('swipe', rail)
-  const visible = rail || showAllTags ? tags : tags.slice(0, 10)
-  // Keep a lower-ranked selection tappable after collapsing the bar.
-  const selected = tags.find(t => t.slug === tag)
-  if (selected && !visible.includes(selected)) visible[9] = selected
-  tagBar.innerHTML = visible.map(({ slug, name, article_count }) =>
+  const list = mode === 'list'
+  tagBar.classList.toggle('list', list)
+  tagBar.classList.toggle('expanded', list && showAllTags)
+  tagBar.innerHTML = tags.map(({ slug, name, article_count }) =>
     `<button data-tag="${esc(slug)}" aria-pressed="${slug === tag}">${esc(name)}<span>${article_count}</span></button>`
-  ).join('') + (!rail && tags.length > 10 ?
+  ).join('') + (list ?
     `<button class="more-tags" aria-expanded="${showAllTags}">${showAllTags ? 'See less' : 'See more'}</button>` : '')
-  if (rail && tag && !tagBar.hidden)
+  if (tag && !tagBar.hidden && !(list && showAllTags))
     $('[aria-pressed="true"]', tagBar)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 async function refreshTags() {

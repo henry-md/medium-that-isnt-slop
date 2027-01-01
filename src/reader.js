@@ -1,7 +1,6 @@
-import { design } from './read-design.js'
-import { extractedImage, fallbackFor, recoverImage } from './artwork.js'
+import { extractedImage, fallbackFor, orderedCovers, recoverImage } from './artwork.js'
 import { readingClock } from './view-clock.js'
-import { account, api } from './config.js'
+import { account, api, articlePage } from './config.js'
 import { $, escapeText as esc, icon, loading, toast, confirmAction, run } from './ui.js'
 import { paint, selectionData } from './anchors.js'
 import {
@@ -224,13 +223,36 @@ function renderMarks() {
     image.onerror = () => (image.hidden = true)
   })
 }
-function hero(item) {
-  if (!design) return `${item.image_url ? `<img alt="" draggable="false" src="${esc(item.image_url)}">` : ''}
-      <div class="cover"><i></i><i></i><i></i><span>${esc(item.source_domain)}</span></div>`
-  const thumb = $(`#library-list [data-id="${item.id}"] img`)
+let swipeCover
+document.addEventListener('collectionchange', () => { swipeCover = null })
+
+function showCover(item) {
+  const img = $('.hero img')
+  const list = $('#library-list .title-list')
+  const thumb = list?.dataset.filter === tag ? $(`[data-id="${item.id}"] img`, list) : null
   const fallback = thumb?.dataset.fallback || fallbackFor(item.id)
-  const image = extractedImage(item.image_url) || fallback
-  return `<img alt="" draggable="false" data-fallback="${fallback}" src="${esc(image)}">`
+  const image = extractedImage(item.image_url)
+  img.dataset.fallback = fallback
+  function useFallback() {
+    if (!img.isConnected) return
+    img.onerror = () => recoverImage(img)
+    img.src = fallback
+    if (thumb) return
+
+    // Keep the ID-based cover while the list loads or if it is offline.
+    const filter = tag
+    swipeCover ??= orderedCovers(cursor => articlePage(filter, cursor))
+    swipeCover(item.id).then(path => {
+      if (img.isConnected && path !== fallback) {
+        img.dataset.fallback = path
+        img.src = path
+      }
+    }).catch(() => {})
+  }
+  if (image) {
+    img.onerror = useFallback
+    img.src = image
+  } else useFallback()
 }
 function render(item) {
   const byline = item.author ? esc(item.author.replaceAll('; ', ' & ')) : esc(item.source_domain)
@@ -240,7 +262,7 @@ function render(item) {
   article.innerHTML = `
     <a class="original" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${item.paywalled ?
       'Member-only on Medium · Read the full story ↗' : 'Read at ' + esc(item.source_domain) + ' ↗'}</a>
-    <div class="hero">${hero(item)}</div>
+    <div class="hero"><img alt="" draggable="false"></div>
     <div class="paper">
       <div class="source"><span>${esc(item.source_domain)}</span> · ${item.reading_minutes} min read</div>
       <h1>${esc(item.title)}</h1>
@@ -249,8 +271,7 @@ function render(item) {
       <div class="reason">${esc(reason)}</div>
       <div class="copy"></div>
     </div>`
-  const img = $('.hero img')
-  if (img) img.onerror = () => design ? recoverImage(img) : (img.hidden = true)
+  showCover(item)
   renderMarks()
 }
 
@@ -273,7 +294,7 @@ async function requestNext(after) {
     query.delete('skip_id')
     a = await api('/next?' + query)
   }
-  const image = design ? extractedImage(a?.image_url) : a?.image_url
+  const image = extractedImage(a?.image_url)
   if (image) new Image().src = image
   return a
 }
@@ -312,6 +333,7 @@ async function show(item, scroll = 0) {
 export function setReaderTag(slug) {
   if (tag === slug) return
   tag = slug
+  swipeCover = null
   revision++
   prefetch = null
   stack.length = 0

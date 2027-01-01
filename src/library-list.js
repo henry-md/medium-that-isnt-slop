@@ -1,6 +1,5 @@
-import { design } from './read-design.js'
 import { extractedImage, fallbackFor, recoverImage } from './artwork.js'
-import { api } from './config.js'
+import { articlePage } from './config.js'
 import { $, escapeText as esc, loading, run } from './ui.js'
 import { removeStory } from './reader.js'
 
@@ -9,22 +8,19 @@ let activeTag, loadMore
 
 function row(item, fallback) {
   const snippet = item.snippet || item.excerpt || ''
-  const image = design ? extractedImage(item.image_url) || fallback : item.image_url?.trim()
-  const author = item.author?.replaceAll('; ', ' & ')
-  const credit = design === 'C' ? item.source_domain : author || (design && item.source_domain)
+  const image = extractedImage(item.image_url) || fallback
+  const credit = item.author?.replaceAll('; ', ' & ') || item.source_domain
   const meta = [
     credit && `<strong>${esc(credit)}</strong>`,
-    !design && esc(item.source_domain),
     item.reading_minutes && `${item.reading_minutes} min`,
   ].filter(Boolean).join(' · ')
-  const reserve = fallback ? `data-fallback="${fallback}"` : ''
   return `<div class="title-row">
     <button data-id="${item.id}" aria-label="${esc(item.title)}">
       <span class="summary-text">
         <b>${esc(item.title)}</b>
         ${snippet ? `<span class="snippet">${esc(snippet)}</span>` : ''}
       </span>
-      ${image ? `<img alt="" loading="lazy" decoding="async" ${reserve} src="${esc(image)}">` : ''}
+      <img alt="" loading="lazy" decoding="async" data-fallback="${fallback}" src="${esc(image)}">
       <span class="metadata">${meta}</span>
     </button>
     <button data-remove="${item.id}" aria-label="Remove ${esc(item.title)}">×</button>
@@ -37,6 +33,7 @@ export function browseLibrary(tag, resume = false) {
   activeTag = tag
   const list = document.createElement('div')
   list.className = 'title-list'
+  list.dataset.filter = tag
   list.innerHTML = loading
   page.replaceChildren(list)
   page.scrollTop = 0
@@ -44,16 +41,13 @@ export function browseLibrary(tag, resume = false) {
   const fetchPage = async () => {
     if (busy || cursor === null || !list.isConnected || page.hidden) return
     busy = true
-    const params = new URLSearchParams({ limit: 100 })
-    if (cursor) params.set('cursor', cursor)
-    if (tag) params.set('tag', tag)
     try {
-      const data = await api('/articles?' + params)
+      const data = await articlePage(tag, cursor)
       if (!list.isConnected) return
       if (!cursor) list.replaceChildren()
       let previous = list.lastElementChild?.querySelector('img')?.dataset.fallback
       const rows = data.items.map(item => {
-        if (design) previous = fallbackFor(item.id, previous)
+        previous = fallbackFor(item.id, previous)
         return row(item, previous)
       })
       list.insertAdjacentHTML('beforeend', rows.join(''))
@@ -98,7 +92,7 @@ document.addEventListener('collectionchange', ({ detail }) => {
     let next = removed?.nextElementSibling
     removed?.remove()
     // A removal can make two previously separate covers neighbors.
-    while (design && next) {
+    while (next) {
       const img = $('img', next)
       if (!img) break
       const previous = next.previousElementSibling?.querySelector('img')?.dataset.fallback

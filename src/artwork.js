@@ -10,6 +10,28 @@ export function fallbackFor(id, previous) {
   return path(index) === previous ? path((index + 1) % fallbackCount) : path(index)
 }
 
+// Swipe can start before the list exists. Follow the same descending ID
+// order, keeping only cover paths and sharing in-flight pages across swipes.
+export function orderedCovers(loadPage) {
+  const covers = new Map()
+  let cursor, previous, pending
+  async function more() {
+    const data = await loadPage(cursor)
+    for (const item of data.items) {
+      previous = fallbackFor(item.id, previous)
+      covers.set(item.id, previous)
+    }
+    cursor = data.next_cursor
+  }
+  return async id => {
+    while (!covers.has(id) && (cursor === undefined || cursor > id)) {
+      pending ??= more().finally(() => { pending = null })
+      await pending
+    }
+    return covers.get(id) || fallbackFor(id)
+  }
+}
+
 export function extractedImage(value) {
   const url = value?.trim()
   if (!url) return null

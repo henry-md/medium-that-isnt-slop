@@ -35,3 +35,10 @@ export async function api(path, method = 'GET', data) {
   }
   return response.json()
 }
+
+export function articlePage(tag, cursor) {
+  const params = new URLSearchParams({ limit: 100 })
+  if (cursor) params.set('cursor', cursor)
+  if (tag) params.set('tag', tag)
+  return api('/articles?' + params)
+}
