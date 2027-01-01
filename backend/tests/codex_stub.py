@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 from uuid import uuid4
 
 assert "SHARED_SECRET" not in os.environ and "DATABASE_URL" not in os.environ
@@ -117,6 +118,19 @@ for line in sys.stdin:
             "verificationUrl": "https://auth.openai.com/codex/device",
             "userCode": "TEST-ONLY",
         }
+        if Path(__file__).with_name("fail-login").exists():
+            completion = {
+                "method": "account/login/completed",
+                "params": {
+                    "loginId": login,
+                    "success": False,
+                    "error": "device auth failed with status 429 private-body",
+                },
+            }
+            print(
+                json.dumps({"id": rid, "result": res}), json.dumps(completion), sep="\n", flush=True
+            )
+            continue
         send(id=rid, result=res)
         time.sleep(0.04)
         signed_in = True

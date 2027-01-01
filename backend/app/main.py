@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 
 import anyio
@@ -26,7 +27,49 @@ from .tools import mcp
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+access = logging.getLogger("app.access")
+access.setLevel(logging.INFO)
 mcp_app = mcp.streamable_http_app()
+
+
+class AccountAccessLog:
+    """Log response headers without reading chat streams or recording raw URLs."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith(("/api/auth/", "/api/chat/")):
+            return await self.app(scope, receive, send)
+        started = time.monotonic()
+        status = None
+
+        def record(code):
+            route = getattr(scope.get("route"), "path", None)
+            method = scope["method"]
+            access.info(
+                "Request method=%s route=%s status=%d ms=%d",
+                method
+                if method in {"GET", "POST", "OPTIONS", "DELETE", "PUT", "PATCH", "HEAD"}
+                else "other",
+                route or "unmatched",
+                code,
+                (time.monotonic() - started) * 1000,
+            )
+
+        async def log_start(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                record(status)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, log_start)
+        except Exception:
+            if status is None:
+                record(500)
+            raise
 
 
 async def _warm_embeddings():
@@ -66,6 +109,7 @@ app.add_middleware(
 )
 # Outermost: compress article JSON (~20KB → ~0.6KB) for mobile networks.
 app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(AccountAccessLog)
 app.include_router(router)
 app.include_router(google_router)
 app.include_router(chat_router)

@@ -2,13 +2,35 @@
 
 import asyncio
 import json
+import logging
 import os
+import re
 from contextlib import suppress
 from itertools import count
 from pathlib import Path
 
 # The key is the authenticated local reader ID. No account identifiers from requests.
 _servers = {}
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
+
+def login_failure(error):
+    """Only return known categories. Provider errors can include private response bodies."""
+    if not isinstance(error, str):
+        return "failed"
+    if error == "device auth timed out after 15 minutes":
+        return "expired"
+    if error == "Login was not completed":
+        return "cancelled"
+    if error.startswith("device code exchange failed:"):
+        return "exchange_failed"
+    match = re.match(r"device auth failed with status ([45][0-9]{2})\b", error)
+    if match:
+        return "poll_http_" + match[1]
+    if "error sending request" in error or "connection reset" in error:
+        return "network"
+    return "failed"
 
 
 class Unavailable(Exception):
@@ -25,6 +47,8 @@ class Server:
         self.threads = {}
         self.lock = asyncio.Lock()
         self.login_id = None
+        self.login_error = None
+        self.last_signed_in = None
         self.idle = None
 
     async def connect(self):
@@ -104,7 +128,7 @@ class Server:
     async def rpc(self, method, params):
         rid = next(self.ids)
         future = asyncio.get_running_loop().create_future()
-        self.pending[rid] = future
+        self.pending[rid] = (method, future)
         try:
             async with asyncio.timeout(15):
                 await self.write({"method": method, "params": params, "id": rid})
@@ -119,17 +143,28 @@ class Server:
                 method = msg.get("method")
                 rid = msg.get("id")
                 if not method:
-                    future = self.pending.get(rid)
+                    request, future = self.pending.get(rid, (None, None))
                     if future and not future.done():
                         if "error" in msg:
                             future.set_exception(Unavailable())
                         else:
+                            # Completion may already be buffered on the next line, before
+                            # the coroutine awaiting the start response gets to resume.
+                            if request == "account/login/start":
+                                self.login_id = msg["result"]["loginId"]
+                                self.login_error = None
+                                logger.info("Codex login reader=%d state=pending", self.uid)
                             future.set_result(msg["result"])
                     continue
                 params = msg.get("params") or {}
                 queue = self.threads.get(params.get("threadId"))
-                if method == "account/login/completed" and params.get("loginId") == self.login_id:
-                    self.login_id = None
+                if method == "account/login/completed":
+                    if self.login_id and params.get("loginId") == self.login_id:
+                        self.finish_login(
+                            None
+                            if params.get("success") is True
+                            else login_failure(params.get("error"))
+                        )
                 elif queue is not None and method in {
                     "item/tool/call",
                     "item/agentMessage/delta",
@@ -151,16 +186,30 @@ class Server:
             await proc.wait()
             if self.process is proc:
                 self.process = None
-                self.login_id = None
-                for future in self.pending.values():
+                if self.login_id:
+                    self.finish_login("interrupted")
+                for _, future in self.pending.values():
                     if not future.done():
                         future.set_exception(Unavailable())
                 for queue in self.threads.values():
                     queue.put_nowait(None)
 
+    def finish_login(self, error):
+        self.login_id = None
+        self.login_error = error
+        logger.info("Codex login reader=%d state=%s", self.uid, error or "completed")
+
     async def signed_in(self):
+        pending = self.login_id
         result = await self.rpc("account/read", {"refreshToken": False})
-        return (result.get("account") or {}).get("type") == "chatgpt"
+        if pending and not self.login_id and not self.login_error and not result.get("account"):
+            # A successful completion overtook an earlier signed-out snapshot.
+            result = await self.rpc("account/read", {"refreshToken": False})
+        signed_in = (result.get("account") or {}).get("type") == "chatgpt"
+        if signed_in != self.last_signed_in:
+            logger.info("Codex account reader=%d signed_in=%s", self.uid, signed_in)
+            self.last_signed_in = signed_in
+        return signed_in
 
     async def login(self):
         async with self.lock:
@@ -174,13 +223,13 @@ class Server:
                 or data["verificationUrl"] != "https://auth.openai.com/codex/device"
             ):
                 raise Unavailable
-            self.login_id = data["loginId"]
             return {"verification_url": data["verificationUrl"], "user_code": data["userCode"]}
 
     async def cancel(self):
         if self.login_id:
             await self.rpc("account/login/cancel", {"loginId": self.login_id})
-            self.login_id = None
+            if self.login_id:
+                self.finish_login("cancelled")
 
 
 async def get_server(uid):

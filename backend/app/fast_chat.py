@@ -82,12 +82,18 @@ async def account(uid, action):
             async with server.lock:
                 await server.cancel()
                 await server.rpc("account/logout", {})
+                server.login_error = None
+        signed_in = await server.signed_in()
         return {
             "enabled": True,
-            "signed_in": await server.signed_in(),
-            "pending": bool(server.login_id),
+            "signed_in": signed_in,
+            "pending": not signed_in and bool(server.login_id),
+            "login_error": None if signed_in else server.login_error,
         }
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "Codex account reader=%d action=%s error=%s", uid, action, type(exc).__name__
+        )
         raise HTTPException(
             503, "Couldn’t reach ChatGPT. Your usual chat is still available."
         ) from None

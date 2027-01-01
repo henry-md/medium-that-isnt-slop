@@ -50,7 +50,7 @@ def wait_for(client, mid):
     pytest.fail("turn didn't finish")
 
 
-def test_login_stream_and_fallback(client, tmp_path, monkeypatch):
+def test_login_stream_and_fallback(client, tmp_path, monkeypatch, caplog):
     sent = []
 
     async def webhook(data):
@@ -66,11 +66,21 @@ def test_login_stream_and_fallback(client, tmp_path, monkeypatch):
     monkeypatch.setenv("CHAT_BACKEND", "codex")
     assert not client.get("/api/chat/account").json()["signed_in"]
     out = client.post("/api/chat/messages", json={"text": "signed out"}).json()
+    # The peer sends a failure in the same write as the start response.
+    failure = tmp_path / "fail-login"
+    failure.touch()
+    client.post("/api/chat/account/login").raise_for_status()
+    state = client.get("/api/chat/account").raise_for_status().json()
+    assert not state["signed_in"] and not state["pending"]
+    assert state["login_error"] == "poll_http_429"
+    assert "reader=2 state=poll_http_429" in caplog.text
+    assert "private-body" not in caplog.text and "TEST-ONLY" not in caplog.text
+    failure.unlink()
     login = client.post("/api/chat/account/login").raise_for_status()
     assert login.headers["cache-control"] == "no-store"
     assert login.json()["user_code"] == "TEST-ONLY"
     state = client.get("/api/chat/account").json()
-    assert state["signed_in"] and not state["pending"]
+    assert state["signed_in"] and not state["pending"] and state["login_error"] is None
     assert sent == [off["message_id"], out["message_id"]]
     key = str(uuid4())
     row = client.post("/api/chat/messages", json={"text": "Test chat", "request_id": key}).json()
