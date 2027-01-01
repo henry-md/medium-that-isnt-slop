@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400" viewBox="0 0 800 400">
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#334474"/><stop offset=".7" stop-color="#c6879b"/></linearGradient>
+<rect width="800" height="400" fill="url(#sky)"/>
+<g>
+<circle fill="#ffe4a1" cx="137" cy="13" r="2"/>
+<circle fill="#ffe4a1" cx="274" cy="16" r="3"/>
+<circle fill="#ffe4a1" cx="548" cy="28" r="2"/>
+<circle fill="#ffe4a1" cx="685" cy="37" r="3"/>
+<circle fill="#ffe4a1" cx="22" cy="48" r="1"/>
+<circle fill="#ffe4a1" cx="159" cy="61" r="2"/>
+<circle fill="#ffe4a1" cx="296" cy="76" r="3"/>
+<circle fill="#ffe4a1" cx="570" cy="112" r="2"/>
+<circle fill="#ffe4a1" cx="707" cy="133" r="3"/>
+<circle fill="#ffe4a1" cx="44" cy="23" r="1"/>
+<circle fill="#ffe4a1" cx="181" cy="48" r="2"/>
+<circle fill="#ffe4a1" cx="318" cy="75" r="3"/>
+<circle fill="#ffe4a1" cx="592" cy="135" r="2"/>
+<circle fill="#ffe4a1" cx="729" cy="35" r="3"/>
+<circle fill="#ffe4a1" cx="66" cy="70" r="1"/>
+<circle fill="#ffe4a1" cx="203" cy="107" r="2"/>
+<circle fill="#ffe4a1" cx="340" cy="13" r="3"/>
+<circle fill="#ffe4a1" cx="614" cy="97" r="2"/>
+<circle fill="#ffe4a1" cx="751" cy="142" r="3"/>
+<circle fill="#ffe4a1" cx="88" cy="56" r="1"/>
+<circle fill="#ffe4a1" cx="225" cy="105" r="2"/>
+<circle fill="#ffe4a1" cx="362" cy="23" r="3"/>
+<circle fill="#ffe4a1" cx="636" cy="131" r="2"/>
+<circle fill="#ffe4a1" cx="773" cy="55" r="3"/>
+<circle fill="#ffe4a1" cx="110" cy="114" r="1"/>
+<circle fill="#ffe4a1" cx="247" cy="42" r="2"/>
+<circle fill="#ffe4a1" cx="384" cy="105" r="3"/>
+<path fill="#ffe4a1" transform="translate(469 104)" d="M-19 -52A56 56 0 1 0 52 19A54 54 0 0 1 -19 -52"/>
+<path fill="#8b7098" d="M0 152L260 217L495 241L800 138V400H0Z"/>
+<path fill="#4c497b" d="M0 225H800V400H0Z"/>
+<path fill="#c6879b" d="M0 269L326 274L36 279ZM437 249L800 242V250ZM318 316L590 310L418 321Z"/>
+<path fill="#1b274b" d="M289 271H450L420 293H321ZM378 260V99L294 260Z"/>
+<path fill="#ffe4a1" d="M386 260V139L449 260Z"/>
+<path fill="#1b274b" d="M0 359Q210 312 440 359T800 324V400H0Z"/>
+</g>
+</svg>

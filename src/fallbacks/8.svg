@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400" viewBox="0 0 800 400">
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#334474"/><stop offset=".7" stop-color="#c6879b"/></linearGradient>
+<rect width="800" height="400" fill="url(#sky)"/>
+<g transform="translate(800) scale(-1 1)">
+<circle fill="#ffe4a1" cx="137" cy="13" r="2"/>
+<circle fill="#ffe4a1" cx="274" cy="16" r="3"/>
+<circle fill="#ffe4a1" cx="548" cy="28" r="2"/>
+<circle fill="#ffe4a1" cx="685" cy="37" r="3"/>
+<circle fill="#ffe4a1" cx="22" cy="48" r="1"/>
+<circle fill="#ffe4a1" cx="159" cy="61" r="2"/>
+<circle fill="#ffe4a1" cx="296" cy="76" r="3"/>
+<circle fill="#ffe4a1" cx="570" cy="112" r="2"/>
+<circle fill="#ffe4a1" cx="707" cy="133" r="3"/>
+<circle fill="#ffe4a1" cx="44" cy="23" r="1"/>
+<circle fill="#ffe4a1" cx="181" cy="48" r="2"/>
+<circle fill="#ffe4a1" cx="318" cy="75" r="3"/>
+<circle fill="#ffe4a1" cx="592" cy="135" r="2"/>
+<circle fill="#ffe4a1" cx="729" cy="35" r="3"/>
+<circle fill="#ffe4a1" cx="66" cy="70" r="1"/>
+<circle fill="#ffe4a1" cx="203" cy="107" r="2"/>
+<circle fill="#ffe4a1" cx="340" cy="13" r="3"/>
+<circle fill="#ffe4a1" cx="614" cy="97" r="2"/>
+<circle fill="#ffe4a1" cx="751" cy="142" r="3"/>
+<circle fill="#ffe4a1" cx="88" cy="56" r="1"/>
+<circle fill="#ffe4a1" cx="225" cy="105" r="2"/>
+<circle fill="#ffe4a1" cx="362" cy="23" r="3"/>
+<circle fill="#ffe4a1" cx="499" cy="76" r="1"/>
+<circle fill="#ffe4a1" cx="636" cy="131" r="2"/>
+<circle fill="#ffe4a1" cx="773" cy="55" r="3"/>
+<circle fill="#ffe4a1" cx="110" cy="114" r="1"/>
+<circle fill="#ffe4a1" cx="247" cy="42" r="2"/>
+<circle fill="#ffe4a1" cx="521" cy="37" r="1"/>
+<path fill="#ffe4a1" transform="translate(433 104)" d="M-19 -52A56 56 0 1 0 52 19A54 54 0 0 1 -19 -52"/>
+<path fill="#8b7098" d="M0 203L188 120L315 231L520 166L800 260V400H0Z"/>
+<path fill="#4c497b" d="M0 250L306 102L510 263L800 180V400H0Z"/>
+<path fill="#c6879b" d="M231 138L306 102L370 153L311 132L301 147L280 126Z"/>
+<path fill="#8b7098" d="M0 263H800V400H0Z"/>
+<path fill="#c6879b" d="M321 283H554L404 288L507 301L240 306L422 300Z"/>
+<path fill="#1b274b" d="M0 201Q170 238 360 400Q630 309 800 293V400H0Z"/>
+<path fill="#1b274b" transform="translate(240 351) scale(1.51)" d="M0 -100L-12 -60L-7 -63L-18 -32L-11 -35L-22 -9L-2 -13V0H2V-13L22 -9L11 -35L18 -32L7 -63L12 -60Z"/>
+<path fill="#1b274b" transform="translate(279 372) scale(1.22)" d="M0 -100L-12 -60L-7 -63L-18 -32L-11 -35L-22 -9L-2 -13V0H2V-13L22 -9L11 -35L18 -32L7 -63L12 -60Z"/>
+</g>
+</svg>

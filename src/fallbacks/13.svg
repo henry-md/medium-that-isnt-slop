@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400" viewBox="0 0 800 400">
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#efbe66"/><stop offset=".7" stop-color="#fceac2"/></linearGradient>
+<rect width="800" height="400" fill="url(#sky)"/>
+<g transform="translate(800) scale(-1 1)">
+<circle fill="#fff9d9" cx="306" cy="108" r="62"/>
+<path fill="#db8240" d="M0 205Q200 83 414 233Q582 114 800 120V400H0Z"/>
+<path fill="#9a4939" d="M0 150Q248 270 408 240Q647 192 800 262V400H0Z"/>
+<path fill="#fceac2" d="M407 240C669 265 207 301 571 400H244C213 311 632 279 407 240"/>
+<path fill="#4a2f39" d="M0 254Q177 265 316 400H534Q492 303 800 238V400H0Z"/>
+<path fill="#4a2f39" transform="translate(535 351) scale(1.84)" d="M0 -100L-12 -60L-7 -63L-18 -32L-11 -35L-22 -9L-2 -13V0H2V-13L22 -9L11 -35L18 -32L7 -63L12 -60Z"/>
+<path fill="#4a2f39" transform="translate(579 325) scale(1.23)" d="M0 -100L-12 -60L-7 -63L-18 -32L-11 -35L-22 -9L-2 -13V0H2V-13L22 -9L11 -35L18 -32L7 -63L12 -60Z"/>
+<path fill="#4a2f39" d="M418 123q11 -3 17 5q5 -9 18 -10q-11 4 -17 17q-6 -10 -18 -12"/>
+<path fill="#4a2f39" d="M456 108q11 -3 17 5q5 -9 18 -10q-11 4 -17 17q-6 -10 -18 -12"/>
+<path fill="#4a2f39" d="M494 132q11 -3 17 5q5 -9 18 -10q-11 4 -17 17q-6 -10 -18 -12"/>
+</g>
+</svg>

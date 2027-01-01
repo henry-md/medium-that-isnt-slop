@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400" viewBox="0 0 800 400">
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#d9c9ac"/><stop offset=".7" stop-color="#ffe9bd"/></linearGradient>
+<rect width="800" height="400" fill="url(#sky)"/>
+<g>
+<circle fill="#ea5b38" cx="447" cy="123" r="72"/>
+<path fill="#b3b266" d="M0 203L188 120L315 231L520 166L800 260V400H0Z"/>
+<path fill="#608063" d="M0 250L306 102L510 263L800 180V400H0Z"/>
+<path fill="#ffe9bd" d="M231 138L306 102L370 153L311 132L301 147L280 126Z"/>
+<path fill="#b3b266" d="M0 263H800V400H0Z"/>
+<path fill="#ffe9bd" d="M321 283H554L404 288L507 301L240 306L422 300Z"/>
+<path fill="#21483f" d="M0 201Q170 238 360 400Q630 309 800 293V400H0Z"/>
+<path fill="#21483f" transform="translate(240 351) scale(1.65)" d="M0 -100L-12 -60L-7 -63L-18 -32L-11 -35L-22 -9L-2 -13V0H2V-13L22 -9L11 -35L18 -32L7 -63L12 -60Z"/>
+<path fill="#21483f" transform="translate(279 372) scale(1.22)" d="M0 -100L-12 -60L-7 -63L-18 -32L-11 -35L-22 -9L-2 -13V0H2V-13L22 -9L11 -35L18 -32L7 -63L12 -60Z"/>
+</g>
+</svg>
