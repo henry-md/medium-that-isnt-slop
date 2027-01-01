@@ -32,7 +32,7 @@ Run from the repository root. Playwright is pinned in the lockfile. The first co
     node tests/reader-batch-ux.mjs
     test-ios-app medium-that-isnt-slop
 
-If using an existing Playwright installation, set `PLAYWRIGHT_MODULE` to its absolute `index.mjs` path. The WebKit test serves the app on a private loopback port and mocks REST. It checks both swipe directions, the incoming animation, the add toggle, removal in both modes, Read and Recent search, live stages, publisher card titles and reply visibility. The simulator command saves the XCTest result and screenshot under `test-artifacts/`. Run it without `--appium`. Keep the phone and Simulator GUI closed.
+If using an existing Playwright installation, set `PLAYWRIGHT_MODULE` to its absolute `index.mjs` path. The WebKit test serves the app on a private loopback port and mocks REST. It checks both swipe directions, the incoming animation, the add toggle, removal in both modes, Read and Recent search, typing dots, inline retries, publisher card titles and reply visibility. The simulator command saves the XCTest result and screenshot under `test-artifacts/`. Run it without `--appium`. Keep the phone and Simulator GUI closed.
 
 ## Fake account and live chat
 
