@@ -136,3 +136,20 @@ def test_same_thread_tokens_isolate_cards_status_and_reply(client, base, monkeyp
         assert [event["text"] for event in row["working_events"]] == [f"Finding {label}"]
         assert [card["url"] for card in row["cards"]] == [f"https://example.org/{label}"]
         assert row["reply"] == f"Found {label}"
+
+
+def test_webhook_limits_encoded_history_to_recent_complete_pairs(client):
+    import json
+
+    for i in range(5):
+        callback(client, send(f"Question {i}"), "reply", reply="📚" * 160).raise_for_status()
+    payload = send('A question with "quotes" and a newline.\nKeep it intact.')
+    body = chat.webhook_body(payload)
+    assert len(body) <= chat.WEBHOOK_BUDGET
+    wire = json.loads(body)
+    assert body.index(b'"status_url"') < body.index(b'"history"')
+    assert 0 < len(wire["history"]) < 10
+    assert len(wire["history"]) % 2 == 0
+    assert len(payload["history"]) == 10
+    assert wire == {**payload, "history": payload["history"][-len(wire["history"]) :]}
+    assert chat.webhook_body({**payload, "message": "📚" * 1200}) is None
