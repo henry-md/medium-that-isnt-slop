@@ -96,6 +96,13 @@ def test_login_stream_and_fallback(client, tmp_path, monkeypatch, caplog):
     m = wait_for(client, mid)
     assert m["reply"] == "First words ✨" and m["first_mcp_at"] and m["awake_at"]
     assert m["working_events"] and m["received_at"]
+    line = next(
+        r.message for r in caplog.records if f"message_id={mid} path=codex outcome=" in r.message
+    )
+    assert "reader=2" in line and "outcome=replied" in line
+    fields = dict(pair.split("=") for pair in line.split()[2:])
+    assert 0 <= int(fields["ttft_ms"]) < int(fields["total_ms"])
+    assert "First words" not in line
     assert (
         client.post("/api/chat/messages", json={"text": "duplicate", "request_id": key}).json()[
             "message_id"

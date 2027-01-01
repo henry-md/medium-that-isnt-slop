@@ -104,7 +104,7 @@ def test_collections_remove_comments_and_search(client, second):
     assert library.detail(a)["id"] == a
 
 
-def test_chat_real_contract(client, second, monkeypatch, base):
+def test_chat_real_contract(client, second, monkeypatch, base, caplog):
     uid, headers = second
     monkeypatch.setenv("GROKBOT_CHAT_WEBHOOK_URL", "https://example.invalid/hook")
     key = secrets.token_hex(32)
@@ -220,6 +220,12 @@ def test_chat_real_contract(client, second, monkeypatch, base):
         )
     row = client.get("/api/chat/messages", headers=headers).json()["messages"][0]
     assert row["stage"] == "replied" and row["reply"] == "A suggested article"
+    lines = [r.message for r in caplog.records if "path=webhook outcome=replied" in r.message]
+    assert len(lines) == 1
+    assert f"reader={uid} message_id={row['message_id']}" in lines[0]
+    fields = dict(pair.split("=") for pair in lines[0].split()[2:])
+    assert int(fields["ttft_ms"]) == int(fields["total_ms"])
+    assert token not in lines[0] and row["reply"] not in lines[0]
     assert row["received_at"] and row["first_mcp_at"] and row["awake_at"]
     assert [event["text"] for event in row["working_events"]] == ["Searching", "Reading"]
     assert row["cards"] and "token_hash" not in row
