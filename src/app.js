@@ -1,4 +1,4 @@
-import { tabIconSet, tabIcon } from './tab-icons.js'
+import { tabIcon } from './tab-icons.js'
 import { account, api, server, session } from './config.js'
 import { addControls, refreshAddStats } from './admin.js'
 import { browseLibrary } from './library-list.js'
@@ -15,9 +15,6 @@ let collectionCount, countRequest = 0
 
 const welcome = $('#welcome'),
   nav = $('nav')
-const tabIcons = tabIconSet(location.search, localStorage)
-const navIcon = tabIcons ? name => tabIcon(tabIcons, name) : icon
-if (tabIcons) nav.dataset.tabicons = tabIcons
 
 let user,
   active = 'welcome',
@@ -230,7 +227,7 @@ async function boot(code) {
   nav.innerHTML = ['Read', 'Recent', 'Chat', 'Profile']
     .map(
       (name) =>
-        `<button aria-label="${name}" data-tab="${name.toLowerCase()}">${navIcon(name)}${name}</button>`,
+        `<button aria-label="${name}" data-tab="${name.toLowerCase()}">${tabIcon(name)}${name}</button>`,
     )
     .join('')
   nav.hidden = false

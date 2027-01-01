@@ -189,38 +189,18 @@ nav [aria-current='page'] svg {
   stroke-width: 2.1;
   fill: var(--wash);
 }
-nav[data-tabicons] svg {
-  width: 25px;
-  height: 25px;
-  stroke-width: 1.75;
-}
-nav[data-tabicons="2"] svg {
-  stroke-width: 1.85;
-}
-nav[data-tabicons="3"] svg {
-  stroke-width: 2.05;
-}
-nav[data-tabicons] [aria-current='page'] svg {
-  fill: currentColor;
-}
-nav[data-tabicons] :is(.detail, .line) {
-  fill: none;
-}
-nav[data-tabicons] [aria-current='page'] .detail {
-  stroke: var(--paper);
-}
-nav[data-tabicons="4"] button {
+nav button {
   min-height: 56px;
   gap: 2px;
 }
-nav[data-tabicons="4"] svg {
+nav svg {
   width: 58px;
   height: 30px;
   padding: 3px 0;
   border-radius: 20px;
   stroke-width: 1.9;
 }
-nav[data-tabicons="4"] [aria-current='page'] svg {
+nav [aria-current='page'] svg {
   background: var(--accent);
   stroke: var(--paper);
   fill: none;
