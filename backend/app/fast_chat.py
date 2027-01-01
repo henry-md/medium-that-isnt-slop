@@ -32,10 +32,8 @@ def elapsed(start):
 
 
 def local_answer(uid, message):
-    """Only handle whole, unqualified requests. Leave follow-ups and filters to the agent."""
+    """Answer only unqualified questions about the total article count."""
     text = " ".join(message.casefold().split()).rstrip("!?.").strip()
-    if text in {"hi", "hello", "hey"}:
-        return "Hi! What would you like to read?"
     if re.fullmatch(
         r"how many articles (?:are (?:there )?in my (?:library|collection)|"
         r"do i have(?: in my (?:library|collection))?)",

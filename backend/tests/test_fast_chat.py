@@ -75,7 +75,7 @@ def test_login_stream_and_fallback(client, tmp_path, monkeypatch, caplog):
     assert "Codex warm reader=2" in caplog.text
     proc = codex_rpc._servers[uid].process
     assert not client.get("/api/chat/account").json()["signed_in"]
-    out = client.post("/api/chat/messages", json={"text": "signed out"}).json()
+    out = client.post("/api/chat/messages", json={"text": "Hi!"}).json()
     # The peer sends a failure in the same write as the start response.
     failure = tmp_path / "fail-login"
     failure.touch()
@@ -92,6 +92,9 @@ def test_login_stream_and_fallback(client, tmp_path, monkeypatch, caplog):
     state = client.get("/api/chat/account").json()
     assert state["signed_in"] and not state["pending"] and state["login_error"] is None
     assert sent == [off["message_id"], out["message_id"]]
+    for greeting in ("Hi!", "Hello", "hey"):
+        mid = client.post("/api/chat/messages", json={"text": greeting}).json()["message_id"]
+        assert wait_for(client, mid)["reply"] == "First words ✨"
     key = str(uuid4())
     row = client.post("/api/chat/messages", json={"text": "Test chat", "request_id": key}).json()
     assert row["stream"]
@@ -204,7 +207,7 @@ def test_dynamic_tools_are_scoped(client, monkeypatch, tmp_path):
     asyncio.run(check())
 
 
-def test_direct_answers_use_live_membership_and_replay_sse(client, tmp_path, monkeypatch):
+def test_direct_counts_use_live_membership_and_replay_sse(client, tmp_path, monkeypatch):
     other = client.headers["Authorization"]
     uid = setup_peer(tmp_path, monkeypatch, client)
 
@@ -218,10 +221,8 @@ def test_direct_answers_use_live_membership_and_replay_sse(client, tmp_path, mon
     library.add_article(
         "https://example.org/a", uid=uid, title="A", content_text="Example text " * 100
     )
-    for text, expected in [
-        ("Hi!", "Hi! What would you like to read?"),
-        (question, "You have 1 article in your library."),
-    ]:
+    expected = "You have 1 article in your library."
+    for text in (question, "How many articles do I have?"):
         mid = client.post("/api/chat/messages", json={"text": text}).json()["message_id"]
         assert wait_for(client, mid)["reply"] == expected
         path = f"/api/chat/messages/{mid}/stream"
