@@ -7,6 +7,8 @@ import { webkit, devices } from 'playwright'
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
 let account = false, message, visible = 0, streamed = 0, finish
+let startText
+const ready = new Promise((done) => { startText = done })
 const completed = new Promise((done) => { finish = done })
 const host = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname
@@ -35,6 +37,8 @@ const host = createServer(async (req, res) => {
         streamed++
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' })
         const event = (delta) => 'data: ' + JSON.stringify({ stage: 'working', delta }) + '\n\n'
+        res.write('data: {"stage":"working","progress":"Reading your likes","delta":""}\n\n')
+        await ready
         const bytes = Buffer.from(event('Hello 🌞'))
         const split = bytes.indexOf(Buffer.from('🌞')) + 1
         res.write(bytes.subarray(0, split))
@@ -78,14 +82,20 @@ try {
   await click('Chat')
   await page.locator('#chat-text').fill('Hello')
   await click('Send')
+  await page.locator('.typing').waitFor()
+  assert.equal(await page.locator('.typing i').count(), 3)
+  assert.equal((await page.locator('.chat-response').innerText()).trim(), '')
+  startText()
   await page.getByText('Hello 🌞', { exact: true }).waitFor()
+  assert.equal(await page.locator('.typing').count(), 0)
   await page.getByText('Hello 🌞 <b>reader</b>', { exact: true }).waitFor()
   await page.waitForTimeout(950)
   assert.equal(await page.locator('.partial').textContent(), 'Hello 🌞 <b>reader</b>')
   assert.equal(await page.locator('.partial b').count(), 0)
   assert.equal(visible, 0)
   finish()
-  await page.locator('[data-stage=replied]').waitFor()
+  await page.locator('.chat-reply:not(.partial)').waitFor()
+  assert.equal((await page.locator('.chat-response').innerText()).trim(), 'Hello 🌞 reader')
   await page.waitForTimeout(300)
   assert.equal(visible, 1)
   assert.equal(streamed, 1)
@@ -96,6 +106,7 @@ try {
   assert.deepEqual(errors, [])
   console.log('WebKit passed device login, split UTF-8 deltas, escaping, concurrent polling, final visibility and logout.')
 } finally {
+  startText()
   finish()
   await browser.close()
   host.close()

@@ -23,7 +23,7 @@ export async function watchTurn(id, signal, update) {
         if (event.done) return true
         if (event.reset) partial = ''
         partial += event.delta
-        update({ partial, progress: event.progress, stage: event.stage })
+        update({ partial })
       }
     }
   } finally {

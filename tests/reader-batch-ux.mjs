@@ -31,6 +31,7 @@ try {
   ].map((a) => ({ ...a, tags: [], highlights: [], reading_minutes: 2,
                   content_html: '<p>Paragraph for a scroll check.</p>'.repeat(35) }))
   let chat = null, markedVisible = false
+  const sends = []
   const calls = []
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -52,6 +53,8 @@ try {
       case '/recently-viewed': json = []; break
       case '/chat/messages':
         if (method === 'POST') {
+          sends.push(route.request().postDataJSON())
+          if (sends.length === 1) return route.abort()
           chat = { message_id: 'test-turn', chat_id: 'test-thread', text: 'Any suggestions?', stage: 'sent', working_events: [] }
           json = chat
         } else json = { messages: chat ? [chat] : [], next_before: null }
@@ -139,7 +142,18 @@ try {
   assert.equal(await page.locator('#search').isVisible(), false)
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Any suggestions?')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
-  await page.locator('[data-stage=sent]').waitFor()
+  const failedSend = page.locator('#chat-send-error')
+  await failedSend.waitFor()
+  assert.match(await failedSend.innerText(), /Check your connection/)
+  await failedSend.getByRole('button', { name: 'Retry' }).click()
+  const dots = page.locator('.typing')
+  await dots.waitFor()
+  assert.equal(await failedSend.isVisible(), false)
+  assert.equal(sends[0].request_id, sends[1].request_id)
+  assert.equal(await dots.locator('i').count(), 3)
+  assert.equal(await dots.locator('i').first().evaluate(el => getComputedStyle(el).animationName), 'chat-dot')
+  const response = page.locator('.chat-response')
+  assert.equal((await response.innerText()).trim(), '')
   for (const stage of ['received', 'awake', 'working', 'replied']) {
     const states = {
       received: { received_at: 'now' }, awake: { awake_at: 'now' },
@@ -150,17 +164,33 @@ try {
                            image_url: 'https://example.org/dns.png', excerpt: 'How DNS records change.' }] },
     }
     chat = { ...chat, ...states[stage], stage }
-    await page.locator('[data-stage=' + stage + ']').waitFor({ timeout: 6000 })
+    await page.waitForResponse(r => r.url().endsWith('/chat/messages') && r.request().method() === 'GET')
+    if (stage !== 'replied') {
+      assert.ok(await dots.isVisible())
+      assert.equal((await response.innerText()).trim(), '')
+    }
   }
   const preview = page.getByRole('link', { name: /DNS doesn't propagate/ })
+  await preview.waitFor()
+  assert.equal(await dots.count(), 0)
+  assert.doesNotMatch(await response.innerText(), /Replied|Working|Reading your likes/)
   assert.equal(await preview.getAttribute('href'), 'https://example.org/unrelated-slug')
   assert.equal(await preview.locator('strong').textContent(), "DNS doesn't propagate")
   assert.match(await preview.textContent(), /Julia Evans’ blog · Julia Evans/)
   assert.match(await preview.textContent(), /How DNS records change/)
   await page.waitForTimeout(120)
   assert.equal(markedVisible, true)
+  chat = { ...chat, stage: 'error', reply: null, cards: [], error: 'The agent did not reply in time' }
+  await page.getByRole('button', { name: 'Retry', exact: true }).waitFor()
+  assert.match(await response.innerText(), /did not reply in time/)
+  assert.equal(await dots.count(), 0)
+  assert.equal(await page.locator('.chat-stage, .chat-progress').count(), 0)
+  await page.locator('.chat-retry').click()
+  await dots.waitFor()
+  assert.equal(sends.at(-1).retry_message_id, 'test-turn')
+  assert.notEqual(sends.at(-1).request_id, sends[0].request_id)
   assert.deepEqual(errors, [])
-  console.log('WebKit passed: left/right swipes and incoming direction, add toggle, both removal controls, search scopes and modes, live chat stages, cards and visibility acknowledgement')
+  console.log('WebKit passed: left/right swipes and incoming direction, add toggle, both removal controls, search scopes and modes, typing dots, inline retry, cards and visibility acknowledgement')
 } finally {
   await browser?.close()
   host.close()

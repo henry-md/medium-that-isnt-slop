@@ -3,7 +3,6 @@ import { api } from './config.js'
 import { $, escapeText as esc, run } from './ui.js'
 
 const page = $('#chat')
-const labels = { sent: 'Sent', received: 'Received', awake: 'Awake', working: 'Working', replied: 'Replied', error: 'Needs attention' }
 const turns = new Map()
 const streams = new Map()
 const acknowledged = new Set()
@@ -22,17 +21,15 @@ function cardTitle(card) {
 }
 
 function turnHTML(m) {
-  const working = m.progress || m.working_events?.at(-1)?.text
-  const pending = m.stage !== 'error' && m.stage !== 'replied'
+  const failed = m.stage === 'error' && !m.superseded_at
+  const pending = !m.superseded_at && !failed && m.stage !== 'replied' && !m.reply
+  const draft = pending && m.partial?.trim() ? m.partial : ''
   return `<div class="chat-question">${esc(m.text)}</div>
     <div class="chat-response">
-      <div class="chat-stage" data-stage="${m.stage}" role="status">
-        ${esc(labels[m.stage])}${pending ? '<span class="typing" aria-label="Waiting for a reply"><i></i><i></i><i></i></span>' : ''}
-      </div>
-      ${m.stage === 'working' && working ? `<p class="chat-progress">${esc(working)}</p>` : ''}
-      ${m.error ? `<p class="chat-progress">${esc(m.error)}</p>` : ''}
-      ${m.stage === 'error' && !m.superseded_at ? '<button class="chat-retry">Retry</button>' : ''}
-      ${pending && m.partial ? `<div class="chat-reply partial">${esc(m.partial)}</div>` : ''}
+      ${failed ? `<div class="chat-error" role="alert"><span>${esc(m.error || 'Couldn’t get a reply.')}</span>
+        <button class="chat-retry">Retry</button></div>` : ''}
+      ${pending && !draft ? '<span class="typing" role="status" aria-label="Waiting for a reply"><i></i><i></i><i></i></span>' : ''}
+      ${draft ? `<div class="chat-reply partial">${esc(draft)}</div>` : ''}
       ${m.reply ? `<div class="chat-reply">${esc(m.reply)}</div>` : ''}
       ${(m.cards || []).map((card) => `<a class="chat-card" href="${esc(card.url)}" target="_blank" rel="noopener noreferrer">
         <span>${[card.site_name || card.source_domain, card.author].filter(Boolean).map(esc).join(' · ')}</span>
@@ -63,10 +60,11 @@ function render(messages, prepend = false, forceScroll = false) {
   const previousHeight = log.scrollHeight
   const first = $('.chat-turn', log)
   for (let m of messages) {
+    let entry = turns.get(m.message_id)
     const stream = streams.get(m.message_id)
     if (m.stage === 'error' || m.stage === 'replied') stream?.controller.abort()
-    else if (stream?.latest) m = { ...m, ...stream.latest }
-    let entry = turns.get(m.message_id)
+    // A poll can arrive between the last delta and the persisted reply.
+    else if (m.partial == null && entry?.message.partial) m = { ...m, partial: entry.message.partial }
     if (!entry) {
       const node = document.createElement('div')
       node.className = 'chat-turn'
@@ -97,8 +95,7 @@ function follow(id) {
   watchTurn(id, stream.controller.signal, (event) => {
     const entry = turns.get(id)
     if (!entry || stream.controller.signal.aborted) return
-    stream.latest = event
-    render([entry.message])
+    render([{ ...entry.message, partial: event.partial }])
   }).catch(() => {
     // Polling also covers older backends, lost SSE connections and backgrounded tabs.
   }).then(async (finished) => {
@@ -139,6 +136,8 @@ async function poll() {
 async function submit(text, retry, button) {
   if (!text.trim() || button.disabled) return
   button.disabled = true
+  const failure = $('#chat-send-error')
+  failure.hidden = true
   if (currentDraft?.text !== text || currentDraft?.retry !== retry)
     currentDraft = { text, retry, request_id: requestId() }
   try {
@@ -146,13 +145,15 @@ async function submit(text, retry, button) {
       text, request_id: currentDraft.request_id, retry_message_id: retry || null,
     })
     currentDraft = null
-    if (!retry) $('#chat-text').value = ''
+    if (!retry && $('#chat-text').value === text) $('#chat-text').value = ''
     if (!turns.has(row.message_id)) render([{ ...row, text }], false, true)
     if (row.stream) follow(row.message_id)
     if (request) await request.catch(() => {})
     void poll()
   } catch (error) {
-    $('#chat-connection').textContent = error.message
+    $('span', failure).textContent = error.message
+    $('button', failure).onclick = () => submit(text, retry, button)
+    failure.hidden = false
   } finally {
     button.disabled = false
   }
@@ -168,6 +169,7 @@ export function showChat(active) {
       <button id="chat-older" hidden>Load earlier messages</button>
       <p class="chat-empty">Ask for reading suggestions or help organizing your library.</p></div>
       <div id="chat-connection" role="status"></div>
+      <div id="chat-send-error" class="chat-error" role="alert" hidden><span></span><button>Retry</button></div>
       <form id="chat-compose"><textarea rows="2" id="chat-text" maxlength="12000"
         aria-label="Message" placeholder="Message the reading agent" required></textarea>
         <button class="primary" type="submit">Send</button></form>`
