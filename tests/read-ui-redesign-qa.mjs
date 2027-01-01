@@ -291,6 +291,30 @@ async function primary(page, { origin, articles, requests }) {
   })
 }
 
+async function preview(page, { origin, articles }, design) {
+  // Fixture IDs 19 and 11 hash to the same slot. Removing the middle
+  // row must shift the broken photo's fallback and its matching hero.
+  const first = articles.find(a => a.id === 19)
+  const broken = articles.find(a => a.id === 11)
+  first.image_url = '/page/favicon.png'
+  broken.image_url = '/illustrations/missing.svg'
+  articles.splice(0, articles.length, first, articles[0], broken)
+  await page.goto(origin + '?design=' + design)
+  await listReady(page, 3)
+  const loaded = selector => page.waitForFunction(s => document.querySelector(s)?.naturalWidth > 0, selector)
+  await loaded('[data-id="11"] img')
+  const src = id => row(page, id).locator('img').getAttribute('src')
+  assert.equal(await src(20), '/illustrations/lake.svg')
+  assert.equal(await src(19), 'fallbacks/17.svg')
+  assert.equal(await src(11), await src(19))
+  await page.locator('[data-remove="20"]').click()
+  await listReady(page, 2)
+  assert.equal(await src(11), 'fallbacks/18.svg')
+  await row(page, 11).click()
+  await loaded('.hero img')
+  assert.equal(await page.locator('.hero img').getAttribute('src'), await src(11))
+}
+
 async function paging(page, { origin, articles, requests }) {
   await page.goto(origin)
   await listReady(page, 100)
@@ -326,6 +350,8 @@ try {
   browser = await webkit.launch({ headless: true })
   await withFixture(14, 20, primary)
   await check('Filtered cursor paging', () => withFixture(14, 220, paging))
+  for (const design of ['A', 'B', 'C'])
+    await check('Preview ' + design, () => withFixture(14, 20, (page, mock) => preview(page, mock, design)))
   await check('No page errors or off-origin requests', () => assert.deepEqual(errors, []))
 } catch (error) {
   console.error('FAIL WebKit harness', error.message.split('\n')[0])

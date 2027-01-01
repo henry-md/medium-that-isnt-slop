@@ -1,3 +1,5 @@
+import { design } from './read-design.js'
+import { extractedImage, fallbackFor, recoverImage } from './artwork.js'
 import { readingClock } from './view-clock.js'
 import { account, api } from './config.js'
 import { $, escapeText as esc, icon, loading, toast, confirmAction, run } from './ui.js'
@@ -222,6 +224,14 @@ function renderMarks() {
     image.onerror = () => (image.hidden = true)
   })
 }
+function hero(item) {
+  if (!design) return `${item.image_url ? `<img alt="" draggable="false" src="${esc(item.image_url)}">` : ''}
+      <div class="cover"><i></i><i></i><i></i><span>${esc(item.source_domain)}</span></div>`
+  const thumb = $(`#library-list [data-id="${item.id}"] img`)
+  const fallback = thumb?.dataset.fallback || fallbackFor(item.id)
+  const image = extractedImage(item.image_url) || fallback
+  return `<img alt="" draggable="false" data-fallback="${fallback}" src="${esc(image)}">`
+}
 function render(item) {
   const byline = item.author ? esc(item.author.replaceAll('; ', ' & ')) : esc(item.source_domain)
   const reason = item.reason || 'From the library'
@@ -230,8 +240,7 @@ function render(item) {
   article.innerHTML = `
     <a class="original" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${item.paywalled ?
       'Member-only on Medium · Read the full story ↗' : 'Read at ' + esc(item.source_domain) + ' ↗'}</a>
-    <div class="hero">${item.image_url ? `<img alt="" draggable="false" src="${esc(item.image_url)}">` : ''}
-      <div class="cover"><i></i><i></i><i></i><span>${esc(item.source_domain)}</span></div></div>
+    <div class="hero">${hero(item)}</div>
     <div class="paper">
       <div class="source"><span>${esc(item.source_domain)}</span> · ${item.reading_minutes} min read</div>
       <h1>${esc(item.title)}</h1>
@@ -241,7 +250,7 @@ function render(item) {
       <div class="copy"></div>
     </div>`
   const img = $('.hero img')
-  if (img) img.onerror = () => (img.hidden = true)
+  if (img) img.onerror = () => design ? recoverImage(img) : (img.hidden = true)
   renderMarks()
 }
 
@@ -264,7 +273,8 @@ async function requestNext(after) {
     query.delete('skip_id')
     a = await api('/next?' + query)
   }
-  if (a?.image_url) new Image().src = a.image_url
+  const image = design ? extractedImage(a?.image_url) : a?.image_url
+  if (image) new Image().src = image
   return a
 }
 function prime() {
