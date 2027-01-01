@@ -263,6 +263,26 @@ def save_delivery(message_id, attempt, status, error, *, ok=False, final=False):
         )
 
 
+# The webhook can acknowledge a large body without starting the routine.
+# Leave room below 4 KiB and put the callback fields before optional context.
+WEBHOOK_BUDGET = 3800
+
+
+def webhook_body(payload):
+    """Keep the newest complete exchanges without changing the saved or Codex history."""
+    envelope = payload.copy()
+    history = envelope.pop("history", [])
+    while True:
+        envelope["history"] = history
+        body = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode()
+        if len(body) <= WEBHOOK_BUDGET:
+            return body
+        if not history:
+            # Never send a partial instruction that could change the reader's intent.
+            return None
+        history = history[2:]
+
+
 async def deliver(payload):
     url = os.getenv("GROKBOT_CHAT_WEBHOOK_URL", "").strip()
     key = os.getenv("GROKBOT_CHAT_WEBHOOK_SECRET", "").strip()
@@ -272,7 +292,19 @@ async def deliver(payload):
             lambda: save_delivery(aid, 0, None, "Chat webhook is not configured", final=True)
         )
         return
-    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+    body = webhook_body(payload)
+    if body is None:
+        await anyio.to_thread.run_sync(
+            lambda: save_delivery(
+                aid,
+                0,
+                None,
+                "Message too long for Grok. Send a shorter message or connect ChatGPT in Profile.",
+                final=True,
+            )
+        )
+        return
+    logger.info("Chat webhook message_id=%s bytes=%d", aid, len(body))
     async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
         for attempt in range(webhooks.MAX_ATTEMPTS):
             if attempt:
