@@ -7,6 +7,7 @@ from .collections import TASTE, attach, lock_user, primary_user
 from .db import all_rows, db, one
 from .embeddings import embed
 from .scraper import identity_urls, is_credit, is_end_matter, prepare
+from .tag_checks import GENRES, SHARED_GENRE, tag_warning
 
 CARD = "a.id,a.title,a.url,a.source_domain,a.author,a.image_url,a.published_at,a.reading_minutes,a.word_count,a.tag_status,a.paywalled"
 VISIBLE_TAG = "(t.owner_user_id IS NULL OR t.owner_user_id={uid})"
@@ -283,24 +284,30 @@ def add_article(url, *, tags=None, added_by="agent", uid=None, **content):
         if row:
             aid = row["id"]
             if tags:
+                proposed = dict(a, has_genre=bool(GENRES.intersection(tags)))
+                for slug in tags:
+                    if warning := tag_warning(proposed, slug):
+                        raise ValueError(f"{slug}: {warning} Import without tags for review.")
                 assign(c, aid, tags)
             else:
-                attached = one(
+                candidates = all_rows(
                     c,
                     """WITH ranked AS (
-                         SELECT id,1-(embedding <=> %s) sim FROM tags WHERE owner_user_id IS NULL
-                         ORDER BY sim DESC,id LIMIT 3),
-                       inserted AS (
-                         INSERT INTO article_tags
-                         SELECT %s,id,sim,'embedding' FROM ranked
-                         WHERE sim>=%s AND sim>=(SELECT max(sim)-0.055 FROM ranked)
-                         RETURNING tag_id)
-                       SELECT count(*)::int n FROM inserted""",
-                    (vec, aid, AUTO_TAG_MIN_SIM),
-                )["n"]
+                         SELECT id,slug,1-(embedding <=> %s) sim FROM tags WHERE owner_user_id IS NULL
+                         ORDER BY sim DESC,id LIMIT 3)
+                       SELECT * FROM ranked
+                       WHERE sim>=%s AND sim>=(SELECT max(sim)-0.055 FROM ranked)""",
+                    (vec, AUTO_TAG_MIN_SIM),
+                )
+                for candidate in candidates:
+                    if not tag_warning(a, candidate["slug"], candidate["sim"]):
+                        c.execute(
+                            "INSERT INTO article_tags VALUES (%s,%s,%s,'embedding')",
+                            (aid, candidate["id"], candidate["sim"]),
+                        )
                 c.execute(
                     "UPDATE articles SET tag_status=%s WHERE id=%s",
-                    ("needs_review" if attached else "untagged", aid),
+                    ("needs_review" if candidates else "untagged", aid),
                 )
         result = summary(c, a["url"], bool(row))
         save_alias(c, url, result["article_id"])
@@ -499,22 +506,33 @@ def create_tag(slug, name, description, owner=None):
                 RETURNING id,slug,name,description""",
             (slug, name, description, vec),
         )
-        counts = one(
-            c,
+        queued = c.execute(
             """WITH candidates AS MATERIALIZED (
-            SELECT a.id, 1-(a.embedding <=> %(vec)s) sim FROM articles a
-            WHERE 1-(a.embedding <=> %(vec)s)>=0.55 ORDER BY a.id FOR UPDATE),
-            added AS (INSERT INTO article_tags
-                SELECT id,%(tid)s,sim,'embedding' FROM candidates c WHERE sim>=0.70
-                AND (SELECT count(*) FROM article_tags WHERE article_id=c.id)<3 RETURNING article_id),
-            marked AS (UPDATE articles SET tag_status='needs_review' WHERE id IN (SELECT article_id FROM added)),
-            queued AS (INSERT INTO tag_backfill_queue(tag_id,article_id,similarity)
-                SELECT %(tid)s,id,sim FROM candidates
-                ON CONFLICT (tag_id,article_id) DO NOTHING RETURNING id)
-            SELECT (SELECT count(*) FROM added) auto_attached,(SELECT count(*) FROM queued) queued""",
+                SELECT a.id, 1-(a.embedding <=> %(vec)s) sim FROM articles a
+                WHERE 1-(a.embedding <=> %(vec)s)>=0.55 ORDER BY a.id FOR UPDATE)
+            INSERT INTO tag_backfill_queue(tag_id,article_id,similarity)
+                SELECT %(tid)s,id,sim FROM candidates""",
             {"vec": vec, "tid": tag["id"]},
+        ).rowcount
+        # Apply the same genre check to later tags. Blocked matches stay in the review queue.
+        candidates = all_rows(
+            c,
+            f"""SELECT a.id,a.url,a.source_domain,a.title,left(a.excerpt,1024) excerpt,
+                       left(a.content_text,512) content_text,{SHARED_GENRE}
+               FROM tag_backfill_queue q JOIN articles a ON a.id=q.article_id
+               WHERE q.tag_id=%(tid)s AND q.similarity>=0.70
+                 AND (SELECT count(*) FROM article_tags WHERE article_id=a.id)<3""",
+            {"tid": tag["id"], "genres": sorted(GENRES)},
         )
-        return {"tag": tag, "backfill": counts}
+        allowed = [a["id"] for a in candidates if not tag_warning(a, slug)]
+        attached = c.execute(
+            """WITH added AS (
+                 INSERT INTO article_tags SELECT article_id,tag_id,similarity,'embedding'
+                 FROM tag_backfill_queue WHERE tag_id=%s AND article_id=ANY(%s) RETURNING article_id)
+               UPDATE articles SET tag_status='needs_review' WHERE id IN (SELECT article_id FROM added)""",
+            (tag["id"], allowed),
+        ).rowcount
+        return {"tag": tag, "backfill": {"auto_attached": attached, "queued": queued}}
 
 
 def resolve(queue_id, accept):

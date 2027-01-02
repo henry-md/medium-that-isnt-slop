@@ -352,6 +352,7 @@ async function covers(page, { origin, articles, requests }) {
   assert.equal(await page.locator('.title-row').count(), 0)
   await mode(page, 'list').click()
   await listReady(page, 2)
+  await loaded('[data-id="11"] img')
   assert.equal(await src(11), 'fallbacks/18.svg')
 
   // Only article 11 has Design. The unfiltered row must not override its new slot.
@@ -363,6 +364,43 @@ async function covers(page, { origin, articles, requests }) {
   await loaded('[data-id="11"] img')
   assert.equal(await src(11), 'fallbacks/17.svg')
   assert.ok(!requests.some(r => r.path.includes('favicon')))
+}
+
+async function delayedFilters(page, { origin, articles }) {
+  // Hold real fixture responses until the next filter has finished rendering.
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window)
+    window.held = {}
+    window.fetch = async (...args) => {
+      const response = await send(...args)
+      const { pathname, searchParams } = new URL(response.url)
+      const tag = searchParams.get('tag')
+      const hold = pathname === '/api/articles' && !tag ? 'list' :
+        pathname === '/api/next' && tag === 'design' ? 'swipe' : null
+      if (hold) await new Promise(resolve => { window.held[hold] = resolve })
+      return response
+    }
+  })
+  await page.goto(origin)
+  await page.waitForFunction(() => window.held.list !== undefined)
+  await pill(page, 'design').click()
+  const expected = articles.filter(a => a.tags.includes('design')).map(a => a.id)
+  await listReady(page, expected.length)
+  await page.evaluate(() => window.held.list())
+  await mode(page, 'swipe').click()
+  await page.waitForFunction(() => window.held.swipe !== undefined)
+  assert.deepEqual(await rowIds(page), expected)
+  await pill(page, 'science').click()
+  await page.locator('#read h1').waitFor()
+  await page.evaluate(() => window.held.swipe())
+  await page.waitForLoadState('networkidle')
+  const heading = await page.locator('#read h1').innerText()
+  assert.equal(heading, articles.find(a => a.tags.includes('science')).title)
+  assert.equal(await pill(page, 'science').getAttribute('aria-pressed'), 'true')
+  await mode(page, 'list').click()
+  const science = articles.filter(a => a.tags.includes('science')).map(a => a.id)
+  await listReady(page, science.length)
+  assert.deepEqual(await rowIds(page), science)
 }
 
 async function paging(page, { origin, articles, requests }) {
@@ -399,6 +437,7 @@ await check('H7', async () => {
 try {
   browser = await webkit.launch({ headless: true })
   await withFixture(14, 20, primary)
+  await check('Delayed list and swipe filters', () => withFixture(14, 20, delayedFilters))
   await check('Filtered cursor paging', () => withFixture(14, 220, paging))
   await check('Bookshelf and direct swipe covers', () => withFixture(14, 20, covers))
   await check('No page errors or off-origin requests', () => assert.deepEqual(errors, []))

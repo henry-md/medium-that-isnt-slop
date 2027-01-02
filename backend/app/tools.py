@@ -199,7 +199,8 @@ def add_article(
 ) -> dict[str, Any]:
     """Add an article to this user's library. Known URLs are linked without scraping again.
     Removed URLs return skipped=removed_by_user. For author questions use discover_author_articles
-    and display_articles_in_chat without adding anything."""
+    and display_articles_in_chat without adding anything. For fiction use an existing genre
+    tag or omit tags. A plot device alone does not justify a nonfiction topic."""
     return library.add_article(
         url,
         title=title,
@@ -236,7 +237,8 @@ async def add_articles_bulk(urls: list[str], user_id: int | None = None) -> list
 def set_article_tags(
     article_id: int, tags: list[str], confidence: float | None = None
 ) -> dict[str, Any]:
-    """Replace all tags with one to three distinct slugs and resolve the article's pending reviews."""
+    """Replace shared tags with one to three slugs and resolve pending reviews. For fiction,
+    choose genre tags. Add a nonfiction topic only after verifying substantive coverage."""
     return library.set_article_tags(article_id, tags, confidence)
 
 
